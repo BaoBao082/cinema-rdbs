@@ -58,6 +58,10 @@ export class ShowtimeEntity extends BaseTimeStampEntity {
     @Column({ type: 'boolean', default: true })
     is_active: boolean;
 
+    // Số ghế còn trống - thuộc tính dẫn xuất do trigger (sql/showtime/04) tự tính, không set tay
+    @Column({ type: 'int', nullable: true })
+    available_seats?: number;
+
     @ManyToMany(() => FormatEntity, format => format.showtimes)
     formats: FormatEntity[];
 }
