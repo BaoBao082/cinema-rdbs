@@ -9,13 +9,9 @@ import {
   Patch,
   Post,
   Query,
-  Res,
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { Response } from 'express';
-import { existsSync } from 'fs';
-import { join } from 'path';
 import { Public } from '../auth/decorators/public.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
@@ -40,30 +36,7 @@ export class BookingsController {
   constructor(private readonly bookingsService: BookingsService) {}
 
   // ===========================================================================
-  // BTL2 MỤC 3: GIAO DIỆN WEB ỨNG DỤNG CHO THÀNH VIÊN 5
-  // Truy cập trực tiếp tại: http://localhost:3001/bookings/app
-  // ===========================================================================
-
-  @Public()
-  @Get('app')
-  @ApiOperation({
-    summary: '[BTL2 Mục 3] Giao diện Web Quản lý Booking, Combo & Payment (Thành viên 5)',
-  })
-  serveBookingWebApp(@Res() res: Response) {
-    const distPath = join(__dirname, 'ui', 'booking-app.html');
-    const srcPath = join(
-      process.cwd(),
-      'src',
-      'bookings',
-      'ui',
-      'booking-app.html',
-    );
-    const htmlPath = existsSync(distPath) ? distPath : srcPath;
-    return res.sendFile(htmlPath);
-  }
-
-  // ===========================================================================
-  // BTL2 MỤC 3.1: INSERT / UPDATE / DELETE QUA STORED PROCEDURES (MỤC 2.1)
+  // BTL2 MỤC 3.1: INSERT / UPDATE / SOFT DELETE QUA STORED PROCEDURES (MỤC 2.1)
   // ===========================================================================
 
   @Public()
@@ -73,7 +46,7 @@ export class BookingsController {
     summary:
       '[BTL2 Mục 2.1 & 3.1] Tạo đơn đặt vé qua Stored Procedure sp_insert_booking',
     description:
-      'Kiểm tra mã đơn, user, suất chiếu, số dư điểm, điều kiện khuyến mãi và tự tính final_amount.',
+      'Kiểm tra mã đơn, user, độ tuổi xem phim, suất chiếu, số dư điểm, khuyến mãi và tự tính final_amount.',
   })
   async createViaProcedure(@Body() dto: CreateBookingProcedureDto) {
     return this.bookingsService.createBookingViaProcedure(dto);
@@ -85,7 +58,7 @@ export class BookingsController {
     summary:
       '[BTL2 Mục 2.1 & 3.1] Cập nhật đơn đặt vé qua Stored Procedure sp_update_booking',
     description:
-      'Cập nhật trạng thái hoặc thông tin khuyến mãi/điểm sử dụng (khi pending) với kiểm tra logic.',
+      'Cập nhật trạng thái (kiểm tra Sweetbox chẵn & chống lẻ 1 ghế khi confirmed) hoặc khuyến mãi/điểm khi pending.',
   })
   async updateViaProcedure(
     @Param('id') id: string,
@@ -99,9 +72,9 @@ export class BookingsController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary:
-      '[BTL2 Mục 2.1 & 3.1] Xóa đơn đặt vé qua Stored Procedure sp_delete_booking',
+      '[BTL2 Mục 2.1 & 3.1] Xóa mềm đơn đặt vé qua Stored Procedure sp_delete_booking (Soft Delete)',
     description:
-      'Chỉ cho phép xóa đơn pending/cancelled/expired chưa có payment thành công; chặn xóa đơn confirmed/refunded.',
+      'Chỉ cho phép xóa mềm đơn pending/cancelled/expired chưa có payment thành công; chặn xóa đơn confirmed/refunded.',
   })
   async deleteViaProcedure(@Param('id') id: string) {
     return this.bookingsService.deleteBookingViaProcedure(id);
@@ -139,14 +112,25 @@ export class BookingsController {
   @Get('procedure/lookups')
   @ApiOperation({
     summary:
-      '[BTL2 Mục 3] Dữ liệu danh mục (users, showtimes, promotions, combos) cho dropdown giao diện',
+      '[BTL2 Mục 3] Dữ liệu danh mục (users, showtimes, promotions, combos) cho dropdown Frontend',
   })
   async getFormLookups() {
     return this.bookingsService.getFormLookups();
   }
 
+  @Public()
+  @Post('procedure/seed')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      '[BTL2] Chạy sp_seed_booking_sample_data để khôi phục dữ liệu mẫu thực tế của Thành viên 5',
+  })
+  async seedSampleDataViaProcedure() {
+    return this.bookingsService.seedSampleDataViaProcedure();
+  }
+
   // ===========================================================================
-  // CHI TIẾT ĐƠN VÉ (GHẾ, COMBO, THANH TOÁN) - DEMO LIVE TRIGGERS MỤC 2.2
+  // CHI TIẾT ĐƠN VÉ: GHẾ (RECORD LOCKING), COMBO & THANH TOÁN
   // ===========================================================================
 
   @Public()
@@ -164,7 +148,7 @@ export class BookingsController {
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
     summary:
-      '[BTL2 Mục 2.2 & 3] Thêm ghế vào đơn (Kích hoạt Trigger 2.2.1 chống trùng ghế & Trigger 2.2.2 tính tiền)',
+      '[BTL2 Mục 2.2 & 3] Đặt ghế qua sp_add_booking_seat (FOR UPDATE NOWAIT + Trigger 2.2.1 & 2.2.2)',
   })
   async addSeatToBooking(
     @Param('id') id: string,
@@ -177,7 +161,7 @@ export class BookingsController {
   @Delete('procedure/:id/seats/:detailId')
   @ApiOperation({
     summary:
-      '[BTL2 Mục 2.2 & 3] Xóa ghế khỏi đơn (Kích hoạt Trigger 2.2.2 cập nhật lại tổng tiền)',
+      '[BTL2 Mục 2.2 & 3] Xóa ghế khỏi đơn (Trigger 2.2.2 tự tính lại tổng tiền)',
   })
   async removeSeatFromBooking(
     @Param('id') id: string,
@@ -191,7 +175,7 @@ export class BookingsController {
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
     summary:
-      '[BTL2 Mục 2.2 & 3] Thêm combo bắp nước vào đơn (Kích hoạt Trigger 2.2.2 tính combo_total & final_amount)',
+      '[BTL2 Mục 2.2 & 3] Thêm combo bắp nước vào đơn (Trigger 2.2.2 tính combo_total & final_amount)',
   })
   async addComboToBooking(
     @Param('id') id: string,
@@ -204,7 +188,7 @@ export class BookingsController {
   @Delete('procedure/:id/combos/:bookingComboId')
   @ApiOperation({
     summary:
-      '[BTL2 Mục 2.2 & 3] Xóa combo khỏi đơn (Kích hoạt Trigger 2.2.2 tính lại tổng tiền)',
+      '[BTL2 Mục 2.2 & 3] Xóa combo khỏi đơn (Trigger 2.2.2 tính lại tổng tiền)',
   })
   async removeComboFromBooking(
     @Param('id') id: string,

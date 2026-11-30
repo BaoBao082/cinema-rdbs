@@ -2,65 +2,77 @@
 -- BÀI TẬP LỚN 2 - HỆ CƠ SỞ DỮ LIỆU (HK261)
 -- MODULE 5: BOOKING, COMBO & PAYMENT (THÀNH VIÊN 5)
 -- FILE: 06_booking_module_demo_tests.sql
--- YÊU CẦU: Kịch bản kiểm thử & trình diễn trực tiếp khi báo cáo
+-- YÊU CẦU: Kiểm thử đầy đủ CRUD (kể cả Soft Delete), Trigger Concurrency Lock,
+--          Ràng buộc ngữ nghĩa, Query REFCURSOR, Functions & Seeding.
 -- =============================================================================
 
 SET client_encoding = 'UTF8';
 
 -- =============================================================================
--- 1. DEMO MỤC 2.1: STORED PROCEDURES (INSERT, UPDATE, DELETE)
+-- 1. DEMO MỤC 2.1: STORED PROCEDURES (INSERT, UPDATE, SOFT DELETE)
 -- =============================================================================
 
--- Test 1.1: INSERT thành công đơn đặt vé mới (tự động tính giảm giá theo mã NEWUSER50K)
+-- Test 1.1: INSERT đơn đặt vé mới vào suất chiếu tương lai (90359f2d-...) rồi XÓA MỀM
+-- Lưu ý: KHÔNG tạo/xóa bảng public.showtime vì showtime thuộc Thành viên 4 và
+-- Soft Delete giữ lại bản ghi booking.deleted_at IS NOT NULL tham chiếu tới showtime.
 DO $$
 DECLARE
     v_new_id UUID;
     v_code VARCHAR(50) := 'DEMO_' || to_char(now(), 'HH24MISS');
-    v_showtime_id UUID;
-    v_temp_showtime_created BOOLEAN := FALSE;
+    v_deleted_at TIMESTAMPTZ;
+    v_status public.booking_status_enum;
 BEGIN
-    RAISE NOTICE '--- TEST 1.1: Gọi sp_insert_booking tạo đơn mới ---';
-    -- Tìm một suất chiếu tương lai (nếu dump chỉ có suất quá khứ thì tạo tạm 1 suất để test rồi dọn)
-    SELECT id INTO v_showtime_id
-    FROM public.showtime
-    WHERE deleted_at IS NULL AND is_active = true AND status NOT IN ('cancelled', 'ended') AND start_time > now()
-    LIMIT 1;
-
-    IF v_showtime_id IS NULL THEN
-        INSERT INTO public.showtime (movie_id, room_id, start_time, end_time, language, subtitle_type, status, base_price, is_active)
-        SELECT movie_id, room_id, now() + INTERVAL '3 days', now() + INTERVAL '3 days 2 hours', language, subtitle_type, 'open', base_price, true
-        FROM public.showtime
-        WHERE id = '90359f2d-ff72-4a20-9118-c2601fa82aad'
-        RETURNING id INTO v_showtime_id;
-        v_temp_showtime_created := TRUE;
-    END IF;
-
+    RAISE NOTICE '--- TEST 1.1: sp_insert_booking + sp_delete_booking (Soft Delete) ---';
     CALL public.sp_insert_booking(
         p_booking_code    => v_code,
-        p_user_id         => 'bb656c14-68e8-4803-a80e-b2ac4e8804a9',
-        p_showtime_id     => v_showtime_id,
-        p_ticket_total    => 200000.00,
+        p_user_id         => 'bb656c14-68e8-4803-a80e-b2ac4e8804a9', -- Nguyễn Văn Hải
+        p_showtime_id     => '90359f2d-ff72-4a20-9118-c2601fa82aad', -- Suất mở bán tương lai
+        p_ticket_total    => 180000.00,
         p_combo_total     => 89000.00,
         p_discount_amount => 0,
-        p_promotion_id    => 'b5e7c943-91b6-4f4a-9846-a92fef15a242',
+        p_promotion_id    => 'b5e7c943-91b6-4f4a-9846-a92fef15a242', -- NEWUSER50K
         p_points_used     => 0,
         p_new_booking_id  => v_new_id
     );
-    RAISE NOTICE '>>> Tạo đơn thành công ID: %', v_new_id;
 
-    -- Dọn dẹp đơn vừa tạo (và suất chiếu tạm nếu có) để giữ sạch data demo
     CALL public.sp_delete_booking(v_new_id);
-    IF v_temp_showtime_created THEN
-        DELETE FROM public.showtime WHERE id = v_showtime_id;
+
+    SELECT deleted_at, status INTO v_deleted_at, v_status
+    FROM public.booking WHERE id = v_new_id;
+
+    IF v_deleted_at IS NULL THEN
+        RAISE EXCEPTION 'Soft Delete thất bại: deleted_at vẫn là NULL!';
     END IF;
+    RAISE NOTICE '>>> ĐẠT: Đơn % đã xóa mềm (deleted_at=%, status=%)', v_code, v_deleted_at, v_status;
 END $$;
 
--- Test 1.2: INSERT thất bại do tiền vé âm
+-- Test 1.2: INSERT thất bại do vi phạm độ tuổi xem phim (Đỗ Quang Huy sinh 2012 - 14 tuổi đặt phim C16)
 DO $$
 DECLARE
     v_dummy UUID;
 BEGIN
-    RAISE NOTICE '--- TEST 1.2: Thử sp_insert_booking với tiền vé âm (-50,000đ) ---';
+    RAISE NOTICE '--- TEST 1.2: Thử sp_insert_booking kiểm tra độ tuổi phim C16 ---';
+    CALL public.sp_insert_booking(
+        p_booking_code    => 'TEST_AGE_C16',
+        p_user_id         => '11111111-1111-4111-a111-111111111105', -- Đỗ Quang Huy (14 tuổi)
+        p_showtime_id     => '55555555-5555-4555-a555-555555555501', -- Lật Mặt 7 (C16)
+        p_ticket_total    => 95000.00,
+        p_combo_total     => 0,
+        p_discount_amount => 0,
+        p_promotion_id    => NULL,
+        p_points_used     => 0,
+        p_new_booking_id  => v_dummy
+    );
+EXCEPTION WHEN OTHERS THEN
+    RAISE NOTICE '>>> ĐẠT (Chặn độ tuổi): %', SQLERRM;
+END $$;
+
+-- Test 1.3: INSERT thất bại do tiền vé âm
+DO $$
+DECLARE
+    v_dummy UUID;
+BEGIN
+    RAISE NOTICE '--- TEST 1.3: Thử sp_insert_booking với tiền vé âm (-50,000đ) ---';
     CALL public.sp_insert_booking(
         p_booking_code    => 'TEST_NEGATIVE',
         p_user_id         => 'bb656c14-68e8-4803-a80e-b2ac4e8804a9',
@@ -73,66 +85,63 @@ BEGIN
         p_new_booking_id  => v_dummy
     );
 EXCEPTION WHEN OTHERS THEN
-    RAISE NOTICE '>>> THÀNH CÔNG (Bị chặn): %', SQLERRM;
+    RAISE NOTICE '>>> ĐẠT (Chặn tiền âm): %', SQLERRM;
 END $$;
 
--- Test 1.3: UPDATE thất bại khi chuyển đơn đã confirmed sang cancelled
+-- Test 1.4: UPDATE bị chặn khi chuyển đơn confirmed sang cancelled
 DO $$
 BEGIN
-    RAISE NOTICE '--- TEST 1.3: Thử sp_update_booking chuyển đơn confirmed sang cancelled ---';
+    RAISE NOTICE '--- TEST 1.4: Thử sp_update_booking chuyển đơn confirmed sang cancelled ---';
     CALL public.sp_update_booking(
         p_booking_id => '8993f8f5-9255-471f-b9c5-d0daaf04fdf5',
         p_status     => 'cancelled'
     );
 EXCEPTION WHEN OTHERS THEN
-    RAISE NOTICE '>>> THÀNH CÔNG (Bị chặn): %', SQLERRM;
+    RAISE NOTICE '>>> ĐẠT (Chặn chuyển trạng thái): %', SQLERRM;
 END $$;
 
--- Test 1.4: DELETE bị cấm khi đơn vé đã thanh toán (confirmed)
+-- Test 1.5: DELETE bị cấm khi đơn vé đã thanh toán (confirmed)
 DO $$
 BEGIN
-    RAISE NOTICE '--- TEST 1.4: Thử sp_delete_booking xóa đơn confirmed CGV2026000001 ---';
+    RAISE NOTICE '--- TEST 1.5: Thử sp_delete_booking xóa đơn confirmed CGV2026000001 ---';
     CALL public.sp_delete_booking(
         p_booking_id => '8993f8f5-9255-471f-b9c5-d0daaf04fdf5'
     );
 EXCEPTION WHEN OTHERS THEN
-    RAISE NOTICE '>>> THÀNH CÔNG (Bị chặn): %', SQLERRM;
+    RAISE NOTICE '>>> ĐẠT (Chặn xóa đơn confirmed): %', SQLERRM;
 END $$;
 
 
 -- =============================================================================
--- 2. DEMO MỤC 2.2: TRIGGERS
+-- 2. DEMO MỤC 2.2: TRIGGERS & CONCURRENCY RECORD LOCKING
 -- =============================================================================
 
--- Test 2.1: Trigger 2.2.1 chặn đặt trùng ghế A01 trong cùng suất chiếu
+-- Test 2.1: Trigger 2.2.1 + sp_add_booking_seat chặn đặt trùng ghế (B01 đã thuộc CGV2026000005 ở suất tương lai)
 DO $$
 DECLARE
-    v_tmp_booking_id UUID := public.uuid_generate_v4();
+    v_tmp_booking_id UUID;
+    v_detail_id UUID;
 BEGIN
-    RAISE NOTICE '--- TEST 2.1: Thử đặt trùng ghế A01 (đã có ở CGV2026000001) ---';
-    INSERT INTO public.booking (
-        id, booking_code, user_id, showtime_id,
-        ticket_total, combo_total, discount_amount, final_amount,
-        status, expired_at
-    ) VALUES (
-        v_tmp_booking_id, 'DEMO_CONFLICT_A01',
-        '93852855-f0a3-4a81-a1b1-d3af94e8e74f', '40dce532-a6b9-455f-83d3-987cefe55d9a',
-        0, 0, 0, 0, 'pending', now() + INTERVAL '10 minutes'
+    RAISE NOTICE '--- TEST 2.1: Thử sp_add_booking_seat đặt trùng ghế B01 (đang giữ ở CGV2026000005) ---';
+    CALL public.sp_insert_booking(
+        p_booking_code   => 'CONFLICT_' || to_char(now(), 'HH24MISS'),
+        p_user_id        => 'bb656c14-68e8-4803-a80e-b2ac4e8804a9',
+        p_showtime_id    => '90359f2d-ff72-4a20-9118-c2601fa82aad',
+        p_ticket_total   => 0,
+        p_new_booking_id => v_tmp_booking_id
     );
 
     BEGIN
-        INSERT INTO public.booking_detail (
-            booking_id, seat_id, seat_label, seat_type, price, status
-        ) VALUES (
-            v_tmp_booking_id,
-            'ef1a3285-bf57-406a-a188-4d86e81afe5a',
-            'A01', 'Ghế thường', 90000.00, 'active'
+        CALL public.sp_add_booking_seat(
+            p_booking_id    => v_tmp_booking_id,
+            p_seat_id       => 'b3879450-b3fa-490a-9e5b-2efdd45ef1ad', -- B01 đang giữ bởi CGV2026000005
+            p_new_detail_id => v_detail_id
         );
     EXCEPTION WHEN OTHERS THEN
-        RAISE NOTICE '>>> THÀNH CÔNG (Trigger đã chặn): %', SQLERRM;
+        RAISE NOTICE '>>> ĐẠT (Trigger + Record Lock đã chặn trùng ghế): %', SQLERRM;
     END;
 
-    DELETE FROM public.booking WHERE id = v_tmp_booking_id;
+    CALL public.sp_delete_booking(v_tmp_booking_id);
 END $$;
 
 -- Test 2.2: Trigger 2.2.2 tự động tính thuộc tính dẫn xuất trên đơn pending (Đơn 5)
@@ -144,7 +153,7 @@ DECLARE
     v_combo_after NUMERIC;
     v_final_after NUMERIC;
 BEGIN
-    RAISE NOTICE '--- TEST 2.2: Thêm Combo Solo vào đơn pending CGV2026000005 kiểm tra Trigger dẫn xuất ---';
+    RAISE NOTICE '--- TEST 2.2: Thêm My Combo vào đơn pending CGV2026000005 kiểm tra Trigger dẫn xuất ---';
     SELECT combo_total, final_amount INTO v_combo_before, v_final_before
     FROM public.booking WHERE id = v_test_bid;
 
@@ -157,12 +166,58 @@ BEGIN
     SELECT combo_total, final_amount INTO v_combo_after, v_final_after
     FROM public.booking WHERE id = v_test_bid;
 
-    RAISE NOTICE '>>> Trước: combo=% | final=% || Sau: combo=% | final=%',
+    RAISE NOTICE '>>> ĐẠT: Trước (combo=%, final=%) -> Sau (combo=%, final=%)',
         v_combo_before, v_final_before, v_combo_after, v_final_after;
 
-    -- Hoàn tác dòng test vừa thêm
     DELETE FROM public.booking_combo
     WHERE booking_id = v_test_bid AND combo_id = 'cb4fb778-334e-4afe-bdf5-981b8a7f69da';
+END $$;
+
+-- Test 2.3: Kiểm tra ràng buộc Sweetbox chẵn & Chống lẻ 1 ghế khi confirm
+DO $$
+DECLARE
+    v_sweet_bid UUID;
+    v_detail_id UUID;
+    v_gap_bid UUID;
+BEGIN
+    RAISE NOTICE '--- TEST 2.3: Kiểm tra chặn confirm nếu mua lẻ 1 ghế Sweetbox (E01) ---';
+    CALL public.sp_insert_booking(
+        p_booking_code   => 'SWEET_ODD_' || to_char(now(), 'HH24MISS'),
+        p_user_id        => 'bb656c14-68e8-4803-a80e-b2ac4e8804a9',
+        p_showtime_id    => '90359f2d-ff72-4a20-9118-c2601fa82aad',
+        p_ticket_total   => 0,
+        p_new_booking_id => v_sweet_bid
+    );
+
+    CALL public.sp_add_booking_seat(v_sweet_bid, '46bb4066-d8c0-43c9-a470-d144a2e973b5', v_detail_id); -- E01 Sweetbox
+
+    BEGIN
+        CALL public.sp_update_booking(p_booking_id => v_sweet_bid, p_status => 'confirmed');
+    EXCEPTION WHEN OTHERS THEN
+        RAISE NOTICE '>>> ĐẠT (Chặn Sweetbox lẻ): %', SQLERRM;
+    END;
+
+    CALL public.sp_delete_booking(v_sweet_bid);
+
+    RAISE NOTICE '--- TEST 2.4: Kiểm tra chặn confirm nếu tạo lỗ trống lẻ 1 ghế (B03 khi B01 đã đặt -> hở B02) ---';
+    CALL public.sp_insert_booking(
+        p_booking_code   => 'GAP_B02_' || to_char(now(), 'HH24MISS'),
+        p_user_id        => 'bb656c14-68e8-4803-a80e-b2ac4e8804a9',
+        p_showtime_id    => '90359f2d-ff72-4a20-9118-c2601fa82aad',
+        p_ticket_total   => 0,
+        p_new_booking_id => v_gap_bid
+    );
+
+    v_detail_id := NULL;
+    CALL public.sp_add_booking_seat(v_gap_bid, 'bc27dd06-7a44-4e02-be15-abe0d45c2d96', v_detail_id); -- B03 (bên cạnh B01 đã giữ -> kẹp trống đúng 1 ghế B02)
+
+    BEGIN
+        CALL public.sp_update_booking(p_booking_id => v_gap_bid, p_status => 'confirmed');
+    EXCEPTION WHEN OTHERS THEN
+        RAISE NOTICE '>>> ĐẠT (Chặn lẻ 1 ghế): %', SQLERRM;
+    END;
+
+    CALL public.sp_delete_booking(v_gap_bid);
 END $$;
 
 
@@ -170,7 +225,6 @@ END $$;
 -- 3. DEMO MỤC 2.3: QUERY STORED PROCEDURES (REFCURSOR)
 -- =============================================================================
 
--- Test 3.1: Danh sách đơn đặt vé kèm tìm kiếm & sắp xếp
 DO $$
 DECLARE
     cur REFCURSOR;
@@ -181,13 +235,12 @@ BEGIN
     LOOP
         FETCH cur INTO rec;
         EXIT WHEN NOT FOUND;
-        RAISE NOTICE 'Code: % | Khách: % | Phim: % | Tổng: % | Trạng thái: %',
-            rec.booking_code, rec.customer_name, rec.movie_title, rec.final_amount, rec.status;
+        RAISE NOTICE 'Code: % | Khách: % | Rạp: % | Phim: % | Tổng: % | Trạng thái: %',
+            rec.booking_code, rec.customer_name, rec.cinema_name, rec.movie_title, rec.final_amount, rec.status;
     END LOOP;
     CLOSE cur;
 END $$;
 
--- Test 3.2: Báo cáo doanh thu suất chiếu
 DO $$
 DECLARE
     cur REFCURSOR;
@@ -198,25 +251,28 @@ BEGIN
     LOOP
         FETCH cur INTO rec;
         EXIT WHEN NOT FOUND;
-        RAISE NOTICE 'Phim: % | Rạp: % | Số đơn: % | Doanh thu: % VNĐ',
-            rec.movie_title, rec.cinema_name, rec.total_bookings, rec.total_revenue;
+        RAISE NOTICE 'Rạp: % | Phim: % | Số đơn: % | Doanh thu: % VNĐ',
+            rec.cinema_name, rec.movie_title, rec.total_bookings, rec.total_revenue;
     END LOOP;
     CLOSE cur;
 END $$;
 
 
 -- =============================================================================
--- 4. DEMO MỤC 2.4: FUNCTIONS (CURSOR + LOOP + IF)
+-- 4. DEMO MỤC 2.4 & TRUY VẤN KIỂM TRA TRÊN DATABASE
 -- =============================================================================
 
--- Test 4.1: Kiểm toán hiệu quả chiết khấu của voucher SUMMER2024
 SELECT * FROM public.fn_audit_promotion_discount_impact(
     p_promotion_id       => 'a3d45699-819d-43ce-945f-3b5c9a06d076',
     p_min_booking_amount => 0
 );
 
--- Test 4.2: Đối soát thanh toán booking ngày 2026-11-02
 SELECT * FROM public.fn_reconcile_daily_booking_payments(
     p_check_date => '2026-11-02'::DATE,
     p_tolerance  => 0.01
 );
+
+-- Truy vấn kiểm tra trạng thái dữ liệu đang hoạt động vs đã xóa mềm sau kiểm thử
+SELECT booking_code, status, final_amount, deleted_at
+FROM public.booking
+ORDER BY created_at DESC;

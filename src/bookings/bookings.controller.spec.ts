@@ -46,6 +46,9 @@ describe('BookingsController', () => {
       promotions: [],
       combos: [],
     }),
+    seedSampleDataViaProcedure: jest.fn().mockResolvedValue({
+      message: 'Seed OK',
+    }),
     getBookingDetails: jest.fn(),
     addSeatToBooking: jest.fn(),
     removeSeatFromBooking: jest.fn(),

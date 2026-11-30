@@ -2,7 +2,8 @@
 -- BÀI TẬP LỚN 2 - HỆ CƠ SỞ DỮ LIỆU (HK261)
 -- MODULE 5: BOOKING, COMBO & PAYMENT (THÀNH VIÊN 5)
 -- FILE: 03_booking_module_procedures.sql
--- YÊU CẦU: Mục 2.1 (CRUD Procedures cho bảng booking) & Mục 2.3 (Query Procedures)
+-- YÊU CẦU: Mục 2.1 (CRUD + Soft Delete trên booking), Mục 2.3 (Query REFCURSOR),
+--          Thủ tục đặt ghế Atomic Record Lock & Thủ tục Seeding dữ liệu mẫu.
 -- =============================================================================
 
 SET client_encoding = 'UTF8';
@@ -13,9 +14,13 @@ SET client_encoding = 'UTF8';
 
 -- -----------------------------------------------------------------------------
 -- 2.1.1 THỦ TỤC THÊM MỚI ĐƠN ĐẶT VÉ (sp_insert_booking)
--- Kiểm tra đầy đủ: mã đơn duy nhất, user hợp lệ & active, suất chiếu hợp lệ,
--- số tiền >= 0, điểm sử dụng <= số dư cgv_points, khuyến mãi hợp lệ & tự tính/kiểm
--- tra mức giảm giá, cuối cùng tính final_amount & points_earned an toàn.
+-- Kiểm tra đầy đủ:
+--   - Mã đặt vé duy nhất (>= 3 ký tự)
+--   - User tồn tại & đang active
+--   - Số tiền vé/combo/giảm giá >= 0, điểm dùng <= số dư cgv_points
+--   - Suất chiếu hợp lệ, đang mở & thời gian chiếu >= now()
+--   - Kiểm duyệt độ tuổi khách hàng (users.dob) theo nhãn phân loại phim (movie.rated)
+--   - Điều kiện khuyến mãi (hiệu lực, usage_limit, per_user_limit, min_order_amount, trần giảm giá)
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE PROCEDURE public.sp_insert_booking(
     p_booking_code VARCHAR(50),
@@ -33,11 +38,16 @@ AS $$
 DECLARE
     v_user_active BOOLEAN;
     v_user_name VARCHAR(100);
+    v_user_dob DATE;
+    v_user_age INT;
     v_user_points INT := 0;
     v_membership_active BOOLEAN;
     v_showtime_active BOOLEAN;
     v_showtime_status public.showtime_status_enum;
     v_showtime_start TIMESTAMPTZ;
+    v_movie_name VARCHAR(255);
+    v_movie_rated VARCHAR(20);
+    v_required_age INT := 0;
     v_promo_active BOOLEAN;
     v_promo_start TIMESTAMPTZ;
     v_promo_end TIMESTAMPTZ;
@@ -60,7 +70,7 @@ BEGIN
     END IF;
 
     IF EXISTS (SELECT 1 FROM public.booking WHERE booking_code = trim(p_booking_code)) THEN
-        RAISE EXCEPTION 'Lỗi trùng lặp: Mã đặt vé "%" đã tồn tại trên hệ thống, vui lòng chọn mã khác!', p_booking_code;
+        RAISE EXCEPTION 'Lỗi trùng lặp: Mã đặt vé "%" đã tồn tại trong lịch sử hệ thống, vui lòng chọn mã khác!', p_booking_code;
     END IF;
 
     -- 2. Validate Khách hàng (User)
@@ -68,7 +78,7 @@ BEGIN
         RAISE EXCEPTION 'Lỗi nhập liệu: ID khách hàng (p_user_id) không được để trống!';
     END IF;
 
-    SELECT is_active, name INTO v_user_active, v_user_name
+    SELECT is_active, name, dob INTO v_user_active, v_user_name, v_user_dob
     FROM public.users
     WHERE id = p_user_id AND deleted_at IS NULL;
 
@@ -80,7 +90,7 @@ BEGIN
         RAISE EXCEPTION 'Tài khoản bị khóa: Khách hàng "%" (ID: %) hiện đang bị vô hiệu hóa, không thể tạo đơn đặt vé!', v_user_name, p_user_id;
     END IF;
 
-    -- 3. Validate các khoản tiền & điểm sử dụng (kiểm tra trước dữ liệu thời gian suất chiếu)
+    -- 3. Validate các khoản tiền & điểm sử dụng
     IF p_ticket_total IS NULL OR p_ticket_total < 0 THEN
         RAISE EXCEPTION 'Lỗi số tiền: Tổng tiền vé không được nhỏ hơn 0 (Giá trị nhập: %)!', p_ticket_total;
     END IF;
@@ -97,15 +107,16 @@ BEGIN
         RAISE EXCEPTION 'Lỗi điểm thưởng: Số điểm sử dụng không được âm (Giá trị nhập: %)!', p_points_used;
     END IF;
 
-    -- 4. Validate Suất chiếu (Showtime)
+    -- 4. Validate Suất chiếu (Showtime) & Độ tuổi phim (Age Restriction)
     IF p_showtime_id IS NULL THEN
         RAISE EXCEPTION 'Lỗi nhập liệu: ID suất chiếu (p_showtime_id) không được để trống!';
     END IF;
 
-    SELECT is_active, status, start_time
-    INTO v_showtime_active, v_showtime_status, v_showtime_start
-    FROM public.showtime
-    WHERE id = p_showtime_id AND deleted_at IS NULL;
+    SELECT st.is_active, st.status, st.start_time, m.name, upper(trim(m.rated))
+    INTO v_showtime_active, v_showtime_status, v_showtime_start, v_movie_name, v_movie_rated
+    FROM public.showtime st
+    JOIN public.movie m ON st.movie_id = m.id
+    WHERE st.id = p_showtime_id AND st.deleted_at IS NULL;
 
     IF v_showtime_start IS NULL THEN
         RAISE EXCEPTION 'Không tìm thấy: Suất chiếu với ID "%" không tồn tại!', p_showtime_id;
@@ -119,9 +130,25 @@ BEGIN
         RAISE EXCEPTION 'Lỗi thời gian: Không thể đặt vé cho suất chiếu đã diễn ra trong quá khứ (Thời gian chiếu: %)!', v_showtime_start;
     END IF;
 
+    -- Kiểm duyệt độ tuổi theo nhãn phân loại phim (P/K/C13/T13/C16/T16/C18/T18)
+    v_required_age := CASE
+        WHEN v_movie_rated IN ('C18', 'T18') THEN 18
+        WHEN v_movie_rated IN ('C16', 'T16') THEN 16
+        WHEN v_movie_rated IN ('C13', 'T13') THEN 13
+        ELSE 0
+    END;
+
+    IF v_required_age > 0 AND v_user_dob IS NOT NULL THEN
+        v_user_age := EXTRACT(YEAR FROM age(CURRENT_DATE, v_user_dob))::INT;
+        IF v_user_age < v_required_age THEN
+            RAISE EXCEPTION 'VI PHẠM ĐỘ TUỔI: Phim "%" gắn nhãn % yêu cầu khán giả từ % tuổi trở lên (Khách hàng "%" hiện % tuổi)!',
+                v_movie_name, v_movie_rated, v_required_age, v_user_name, v_user_age;
+        END IF;
+    END IF;
+
     v_gross_total := p_ticket_total + COALESCE(p_combo_total, 0);
 
-    -- Kiểm tra số dư điểm trong thẻ hội viên nếu khách dùng điểm đổi tiền
+    -- 5. Kiểm tra số dư điểm trong thẻ hội viên nếu khách dùng điểm đổi tiền
     IF COALESCE(p_points_used, 0) > 0 THEN
         SELECT cgv_points, is_active INTO v_user_points, v_membership_active
         FROM public.membership
@@ -141,7 +168,7 @@ BEGIN
         END IF;
     END IF;
 
-    -- 5. Validate Mã khuyến mãi & Tính giảm giá
+    -- 6. Validate Mã khuyến mãi & Tính giảm giá
     IF p_promotion_id IS NOT NULL THEN
         SELECT is_active, start_date, end_date, min_order_amount,
                type, discount_value, max_discount_amount,
@@ -187,7 +214,6 @@ BEGIN
                 v_gross_total, v_promo_min_order;
         END IF;
 
-        -- Tính mức giảm tối đa theo loại khuyến mãi
         IF v_promo_type = 'percentage' THEN
             v_max_allowed_discount := ROUND(v_gross_total * (v_promo_val / 100.0), 2);
             IF v_promo_max_discount IS NOT NULL AND v_max_allowed_discount > v_promo_max_discount THEN
@@ -215,13 +241,13 @@ BEGIN
         v_effective_discount := 0;
     END IF;
 
-    -- 6. Tính toán final_amount an toàn
+    -- 7. Tính toán final_amount an toàn
     v_calculated_final := GREATEST(
         0,
         v_gross_total - v_effective_discount - (COALESCE(p_points_used, 0) * 1000)
     );
 
-    -- 7. Thực hiện INSERT
+    -- 8. Thực hiện INSERT
     p_new_booking_id := COALESCE(p_new_booking_id, public.uuid_generate_v4());
 
     INSERT INTO public.booking (
@@ -254,10 +280,9 @@ $$;
 
 -- -----------------------------------------------------------------------------
 -- 2.1.2 THỦ TỤC CẬP NHẬT ĐƠN ĐẶT VÉ (sp_update_booking)
--- Hỗ trợ cập nhật trạng thái, khuyến mãi, số tiền giảm giá, điểm sử dụng và hạn giữ chỗ.
--- Ràng buộc:
---   - Chỉ cho phép sửa promotion/discount/points/expired_at khi đơn ở trạng thái 'pending'.
---   - Kiểm soát chuyển đổi trạng thái hợp lệ (State Machine).
+-- Khi chuyển sang 'confirmed': kiểm tra thêm:
+--   - Số lượng ghế Sweetbox phải là số chẵn (chia hết cho 2).
+--   - Quy tắc chống lẻ 1 ghế (fn_check_single_empty_seat_for_booking).
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE PROCEDURE public.sp_update_booking(
     p_booking_id UUID,
@@ -289,8 +314,8 @@ DECLARE
     v_user_points INT := 0;
     v_new_final NUMERIC(12,2);
     v_new_points_earned INT;
+    v_sweetbox_cnt INT := 0;
 BEGIN
-    -- 1. Kiểm tra đơn vé tồn tại
     SELECT * INTO v_booking
     FROM public.booking
     WHERE id = p_booking_id AND deleted_at IS NULL;
@@ -299,7 +324,6 @@ BEGIN
         RAISE EXCEPTION 'Không tìm thấy: Đơn đặt vé với ID "%" không tồn tại hoặc đã bị xóa!', p_booking_id;
     END IF;
 
-    -- 2. Kiểm tra chuyển đổi trạng thái (nếu có truyền p_status)
     IF p_status IS NOT NULL AND length(trim(p_status)) > 0 THEN
         BEGIN
             v_target_status := lower(trim(p_status))::public.booking_status_enum;
@@ -328,7 +352,25 @@ BEGIN
         v_target_status := v_booking.status;
     END IF;
 
-    -- 3. Nếu chỉnh sửa khuyến mãi / giảm giá / điểm / hạn giữ chỗ thì đơn gốc phải đang 'pending'
+    -- Khi xác nhận sang confirmed: kiểm tra quy tắc ghế Sweetbox chẵn & chống lẻ 1 ghế
+    IF v_booking.status <> 'confirmed' AND v_target_status = 'confirmed' THEN
+        SELECT COUNT(*) INTO v_sweetbox_cnt
+        FROM public.booking_detail bd
+        JOIN public.seat s ON bd.seat_id = s.id
+        JOIN public.seat_type st ON s.seat_type_id = st.id
+        WHERE bd.booking_id = p_booking_id
+          AND bd.status <> 'cancelled'
+          AND bd.deleted_at IS NULL
+          AND st.code = 'sweetbox';
+
+        IF v_sweetbox_cnt > 0 AND (v_sweetbox_cnt % 2 <> 0) THEN
+            RAISE EXCEPTION 'VI PHẠM GHẾ ĐÔI SWEETBOX: Số lượng ghế Sweetbox trong đơn "%" phải là số chẵn (hiện có % ghế)!',
+                v_booking.booking_code, v_sweetbox_cnt;
+        END IF;
+
+        PERFORM public.fn_check_single_empty_seat_for_booking(p_booking_id);
+    END IF;
+
     IF (p_promotion_id IS NOT NULL OR p_clear_promotion IS TRUE OR p_discount_amount IS NOT NULL
         OR p_points_used IS NOT NULL OR p_expired_at IS NOT NULL)
        AND v_booking.status <> 'pending' THEN
@@ -338,7 +380,6 @@ BEGIN
 
     v_gross_total := v_booking.ticket_total + v_booking.combo_total;
 
-    -- 4. Xác định khuyến mãi và discount mới
     IF p_clear_promotion IS TRUE THEN
         v_target_promo_id := NULL;
         v_target_discount := 0;
@@ -387,7 +428,6 @@ BEGIN
             v_max_allowed_discount := v_gross_total;
         END IF;
 
-        -- Nếu đổi promotion mới mà không truyền discount_amount mới -> tự tính theo promotion
         IF p_promotion_id IS NOT NULL AND p_discount_amount IS NULL THEN
             v_target_discount := v_max_allowed_discount;
         ELSIF v_target_discount > v_max_allowed_discount THEN
@@ -398,7 +438,6 @@ BEGIN
         RAISE EXCEPTION 'Lỗi chiết khấu: Không thể áp dụng giảm giá (% VNĐ) khi đơn vé không có mã khuyến mãi!', v_target_discount;
     END IF;
 
-    -- 5. Validate điểm sử dụng mới
     v_target_points_used := COALESCE(p_points_used, v_booking.points_used);
     IF v_target_points_used < 0 THEN
         RAISE EXCEPTION 'Lỗi điểm thưởng: Số điểm sử dụng không được âm (Giá trị: %)!', v_target_points_used;
@@ -417,7 +456,6 @@ BEGIN
 
     v_target_expired_at := COALESCE(p_expired_at, v_booking.expired_at);
 
-    -- 6. Tính lại final_amount & points_earned
     v_new_final := GREATEST(0, v_gross_total - v_target_discount - (v_target_points_used * 1000));
     v_new_points_earned := FLOOR(v_new_final * 0.05 / 1000);
 
@@ -441,7 +479,6 @@ BEGIN
 END;
 $$;
 
--- Giữ lại sp_update_booking_status làm wrapper gọi sang sp_update_booking để tương thích ngược
 CREATE OR REPLACE PROCEDURE public.sp_update_booking_status(
     p_booking_id UUID,
     p_new_status VARCHAR(20)
@@ -455,15 +492,16 @@ $$;
 
 
 -- -----------------------------------------------------------------------------
--- 2.1.3 THỦ TỤC XÓA ĐƠN ĐẶT VÉ (sp_delete_booking)
+-- 2.1.3 THỦ TỤC XÓA MỀM ĐƠN ĐẶT VÉ (sp_delete_booking - SOFT DELETE)
 -- Quy định nghiệp vụ:
---   * ĐƯỢC PHÉP XÓA:
---     - Đơn ở trạng thái 'pending', 'cancelled', hoặc 'expired' VÀ chưa có giao dịch
---       thanh toán thành công/hoàn tiền trong bảng payment.
---     - Mục đích: Giải phóng ghế giữ chỗ tạm và dọn dẹp dữ liệu rác từ các phiên bỏ dở.
+--   * ĐƯỢC PHÉP XÓA MỀM:
+--     - Đơn ở trạng thái 'pending', 'cancelled', hoặc 'expired' VÀ chưa có payment
+--       ở trạng thái 'success' hoặc 'refunded'.
+--     - Thao tác: Gán deleted_at = now() trên booking, payment, booking_combo, và
+--       gán deleted_at = now(), status = 'cancelled' trên booking_detail để trả ghế.
+--     - Bảo toàn nguyên vẹn snapshot số tiền trên bản ghi đã xóa mềm phục vụ kiểm toán.
 --   * BỊ CẤM XÓA:
---     - Đơn ở trạng thái 'confirmed' hoặc 'refunded', hoặc có payment 'success'/'refunded'.
---     - Lý do: Bảo toàn chứng từ kế toán - thuế, lịch sử đối soát thanh toán và vết kiểm toán.
+--     - Đơn 'confirmed' hoặc 'refunded', hoặc đã phát sinh payment 'success'/'refunded'.
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE PROCEDURE public.sp_delete_booking(
     p_booking_id UUID
@@ -475,13 +513,13 @@ DECLARE
     v_booking_code VARCHAR(50);
     v_has_settled_payment BOOLEAN;
 BEGIN
-    -- 1. Kiểm tra đơn vé tồn tại
+    -- 1. Kiểm tra đơn vé tồn tại và chưa bị xóa mềm
     SELECT status, booking_code INTO v_status, v_booking_code
     FROM public.booking
     WHERE id = p_booking_id AND deleted_at IS NULL;
 
     IF v_booking_code IS NULL THEN
-        RAISE EXCEPTION 'Không tìm thấy: Đơn đặt vé với ID "%" không tồn tại hoặc đã bị xóa!', p_booking_id;
+        RAISE EXCEPTION 'Không tìm thấy: Đơn đặt vé với ID "%" không tồn tại hoặc đã bị xóa mềm trước đó!', p_booking_id;
     END IF;
 
     -- 2. Chặn xóa đơn đã thanh toán hoặc đã hoàn tiền
@@ -495,20 +533,198 @@ BEGIN
 
     SELECT EXISTS (
         SELECT 1 FROM public.payment
-        WHERE booking_id = p_booking_id AND status IN ('success', 'refunded')
+        WHERE booking_id = p_booking_id
+          AND deleted_at IS NULL
+          AND status IN ('success', 'refunded')
     ) INTO v_has_settled_payment;
 
     IF v_has_settled_payment THEN
         RAISE EXCEPTION 'Từ chối xóa: Đơn vé "%" có giao dịch thanh toán thành công/hoàn tiền liên kết trong bảng PAYMENT!', v_booking_code;
     END IF;
 
-    -- 3. Xóa tường minh các bản ghi phụ thuộc và xóa đơn vé gốc
-    DELETE FROM public.payment WHERE booking_id = p_booking_id;
-    DELETE FROM public.booking_combo WHERE booking_id = p_booking_id;
-    DELETE FROM public.booking_detail WHERE booking_id = p_booking_id;
-    DELETE FROM public.booking WHERE id = p_booking_id;
+    -- 3. Thực hiện XÓA MỀM (Soft Delete) theo thứ tự cha -> con để giữ snapshot lịch sử
+    UPDATE public.booking
+    SET deleted_at = now(),
+        status = CASE WHEN status = 'pending' THEN 'cancelled'::public.booking_status_enum ELSE status END,
+        updated_at = now()
+    WHERE id = p_booking_id;
 
-    RAISE NOTICE '>>> Đã xóa thành công đơn vé "%" (Trạng thái trước khi xóa: %).', v_booking_code, v_status;
+    UPDATE public.payment
+    SET deleted_at = now(),
+        updated_at = now()
+    WHERE booking_id = p_booking_id AND deleted_at IS NULL;
+
+    UPDATE public.booking_combo
+    SET deleted_at = now(),
+        updated_at = now()
+    WHERE booking_id = p_booking_id AND deleted_at IS NULL;
+
+    UPDATE public.booking_detail
+    SET deleted_at = now(),
+        status = 'cancelled'::public.booking_detail_status_enum,
+        updated_at = now()
+    WHERE booking_id = p_booking_id AND deleted_at IS NULL;
+
+    RAISE NOTICE '>>> Đã xóa mềm (Soft Delete) đơn vé "%" và giải phóng ghế (Trạng thái cũ: %).', v_booking_code, v_status;
+END;
+$$;
+
+
+-- -----------------------------------------------------------------------------
+-- THỦ TỤC BỔ SUNG: ĐẶT GHẾ NGUYÊN TỬ VỚI DATABASE RECORD LOCK (sp_add_booking_seat)
+-- Khóa bản ghi ghế bằng FOR UPDATE NOWAIT trước khi INSERT vào booking_detail
+-- để đảm bảo 2 người không thể đặt trùng 1 ghế tại cùng 1 thời điểm.
+-- -----------------------------------------------------------------------------
+CREATE OR REPLACE PROCEDURE public.sp_add_booking_seat(
+    p_booking_id UUID,
+    p_seat_id UUID,
+    INOUT p_new_detail_id UUID DEFAULT NULL
+)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_booking RECORD;
+    v_seat RECORD;
+    v_price NUMERIC(12,2);
+    v_qr_code VARCHAR(255);
+BEGIN
+    SELECT b.id, b.booking_code, b.showtime_id, b.status, st.base_price, st.room_id
+    INTO v_booking
+    FROM public.booking b
+    JOIN public.showtime st ON b.showtime_id = st.id
+    WHERE b.id = p_booking_id AND b.deleted_at IS NULL;
+
+    IF v_booking.id IS NULL THEN
+        RAISE EXCEPTION 'Không tìm thấy: Đơn đặt vé ID "%" không tồn tại hoặc đã bị xóa!', p_booking_id;
+    END IF;
+
+    -- Khóa bản ghi ghế bằng FOR UPDATE NOWAIT
+    BEGIN
+        SELECT s.id, (s.row || s.col) AS seat_label, st_type.name AS seat_type_name,
+               st_type.surcharge, s.room_id
+        INTO v_seat
+        FROM public.seat s
+        JOIN public.seat_type st_type ON s.seat_type_id = st_type.id
+        WHERE s.id = p_seat_id AND s.deleted_at IS NULL
+        FOR UPDATE OF s NOWAIT;
+    EXCEPTION
+        WHEN lock_not_available THEN
+            RAISE EXCEPTION 'GHẾ ĐANG BỊ KHÓA: Ghế đang được khách hàng khác xử lý trong giao dịch đồng thời, vui lòng thử lại!';
+    END;
+
+    IF v_seat.id IS NULL THEN
+        RAISE EXCEPTION 'Không tìm thấy: Ghế ID "%" không tồn tại!', p_seat_id;
+    END IF;
+
+    v_price := COALESCE(v_booking.base_price, 0) + COALESCE(v_seat.surcharge, 0);
+    v_qr_code := 'QR-' || v_booking.booking_code || '-' || v_seat.seat_label;
+    p_new_detail_id := COALESCE(p_new_detail_id, public.uuid_generate_v4());
+
+    INSERT INTO public.booking_detail (
+        id, booking_id, seat_id, seat_label, seat_type, price, status, qr_code
+    ) VALUES (
+        p_new_detail_id, p_booking_id, p_seat_id, v_seat.seat_label, v_seat.seat_type_name,
+        v_price, 'active'::public.booking_detail_status_enum, v_qr_code
+    );
+
+    RAISE NOTICE '>>> Đã thêm ghế % (% VNĐ) vào đơn "%".', v_seat.seat_label, v_price, v_booking.booking_code;
+END;
+$$;
+
+
+-- -----------------------------------------------------------------------------
+-- THỦ TỤC SEEDING DỮ LIỆU MẪU THỰC TẾ (sp_seed_booking_sample_data)
+-- Cho phép reset và nạp lại bộ dữ liệu mẫu sạch của Thành viên 5 bất cứ lúc nào.
+-- -----------------------------------------------------------------------------
+CREATE OR REPLACE PROCEDURE public.sp_seed_booking_sample_data()
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    PERFORM set_config('app.seeding_mode', 'on', true);
+
+    DELETE FROM public.payment WHERE id IN (
+        '0a29e492-2b63-4a0d-a149-13aa79b64454',
+        '80b0db4e-139c-487c-bf75-77eaf5e1191c',
+        'c9dceffc-2e02-4b1d-b9c8-7168c91fb707',
+        'e1111111-1111-4111-a111-111111111111',
+        'e2222222-2222-4222-a222-222222222222',
+        'e3333333-3333-4333-a333-333333333333'
+    ) OR booking_id IN (SELECT id FROM public.booking WHERE booking_code ~ '^(DEMO_|CONFLICT_|SWEET_ODD_|GAP_B02_|TEST_)');
+    DELETE FROM public.booking_combo WHERE id IN (
+        'b493511c-bbf5-4939-8f25-9f578c23fd3f',
+        '22cebe31-6cca-4c42-a830-72ce120eab78',
+        '89d719a3-f802-4089-a49c-15b6758da930',
+        'c1111111-1111-4111-a111-111111111111',
+        'c2222222-2222-4222-a222-222222222222'
+    ) OR booking_id IN (SELECT id FROM public.booking WHERE booking_code ~ '^(DEMO_|CONFLICT_|SWEET_ODD_|GAP_B02_|TEST_)');
+    DELETE FROM public.booking_detail WHERE id IN (
+        'c2fba7e5-d996-4b97-ac74-bba36ea54647',
+        '3719de09-5c19-4717-b476-12cf6e81fbc7',
+        '7ecdccf1-dacd-464d-83fa-cd0af1db932a',
+        'c3c5983d-a496-49c9-9aeb-98fb20e908c6',
+        '618d4693-a8cb-486a-991c-8fac3612d00e',
+        '4c646a8d-d908-437f-a210-9d6fd66d653d',
+        'd1111111-1111-4111-a111-111111111111',
+        'd2222222-2222-4222-a222-222222222222',
+        'd3333333-3333-4333-a333-333333333333',
+        'd4444444-4444-4444-a444-444444444444',
+        'd5555555-5555-4555-a555-555555555555',
+        'd6666666-6666-4666-a666-666666666666'
+    ) OR booking_id IN (SELECT id FROM public.booking WHERE booking_code ~ '^(DEMO_|CONFLICT_|SWEET_ODD_|GAP_B02_|TEST_)');
+    DELETE FROM public.booking WHERE id IN (
+        '8993f8f5-9255-471f-b9c5-d0daaf04fdf5',
+        'ecf3ddb2-70d3-4405-b138-e902f9a3353c',
+        '485403d8-6b5f-4719-9455-5fb87cb92f5c',
+        'b1111111-1111-4111-a111-111111111111',
+        'b2222222-2222-4222-a222-222222222222',
+        'b3333333-3333-4333-a333-333333333333',
+        'b4444444-4444-4444-a444-444444444444'
+    ) OR booking_code ~ '^(DEMO_|CONFLICT_|SWEET_ODD_|GAP_B02_|TEST_)';
+
+    INSERT INTO public.booking (
+        id, created_at, updated_at, booking_code, user_id, showtime_id,
+        ticket_total, combo_total, discount_amount, final_amount,
+        promotion_id, status, expired_at, confirmed_at, points_earned, points_used
+    ) VALUES
+    ('8993f8f5-9255-471f-b9c5-d0daaf04fdf5', '2026-11-02 17:02:53.984+07', '2026-11-02 17:02:53.984+07', 'CGV2026000001', 'bb656c14-68e8-4803-a80e-b2ac4e8804a9', '40dce532-a6b9-455f-83d3-987cefe55d9a', 180000.00, 89000.00, 53800.00, 215200.00, 'a3d45699-819d-43ce-945f-3b5c9a06d076', 'confirmed', NULL, '2026-11-02 17:02:53.984+07', 10, 0),
+    ('ecf3ddb2-70d3-4405-b138-e902f9a3353c', '2026-11-02 17:05:10.000+07', '2026-11-02 17:05:10.000+07', 'CGV2026000002', '93852855-f0a3-4a81-a1b1-d3af94e8e74f', 'dfc5161c-d539-418d-a4e6-0229adce3c2d', 180000.00, 119000.00, 0.00, 299000.00, NULL, 'confirmed', NULL, '2026-11-02 17:05:10.000+07', 14, 0),
+    ('485403d8-6b5f-4719-9455-5fb87cb92f5c', '2026-11-02 17:12:30.000+07', '2026-11-02 17:12:30.000+07', 'CGV2026000003', '6d6512bc-4edf-4e58-84de-1875da7e66fa', 'dbc92dbe-d49f-4d04-8e2e-41810f620082', 180000.00, 199000.00, 0.00, 379000.00, NULL, 'confirmed', NULL, '2026-11-02 17:12:30.000+07', 18, 0),
+    ('b1111111-1111-4111-a111-111111111111', '2026-11-05 10:30:00+07', '2026-11-05 10:35:00+07', 'CGV2026000004', 'bb656c14-68e8-4803-a80e-b2ac4e8804a9', '03a83c91-fc4e-4211-b989-4f363ebc884a', 220000.00, 159000.00, 50000.00, 329000.00, 'b5e7c943-91b6-4f4a-9846-a92fef15a242', 'confirmed', NULL, '2026-11-05 10:35:00+07', 16, 0),
+    ('b2222222-2222-4222-a222-222222222222', now(), now(), 'CGV2026000005', '93852855-f0a3-4a81-a1b1-d3af94e8e74f', '90359f2d-ff72-4a20-9118-c2601fa82aad', 90000.00, 65000.00, 0.00, 155000.00, NULL, 'pending', now() + INTERVAL '15 minutes', NULL, 7, 0),
+    ('b3333333-3333-4333-a333-333333333333', '2026-11-01 08:00:00+07', '2026-11-01 08:20:00+07', 'CGV2026000006', '6d6512bc-4edf-4e58-84de-1875da7e66fa', '40dce532-a6b9-455f-83d3-987cefe55d9a', 0.00, 0.00, 0.00, 0.00, NULL, 'cancelled', '2026-11-01 08:15:00+07', NULL, 0, 0),
+    ('b4444444-4444-4444-a444-444444444444', '2026-11-02 19:00:00+07', '2026-11-02 19:30:00+07', 'BETA2026000007', '11111111-1111-4111-a111-111111111104', '55555555-5555-4555-a555-555555555501', 230000.00, 0.00, 0.00, 230000.00, NULL, 'refunded', NULL, '2026-11-02 19:05:00+07', 0, 0);
+
+    INSERT INTO public.booking_detail (id, created_at, updated_at, booking_id, seat_id, seat_label, seat_type, price, status, qr_code) VALUES
+    ('c2fba7e5-d996-4b97-ac74-bba36ea54647', '2026-11-02 17:02:53.984+07', '2026-11-02 17:02:53.984+07', '8993f8f5-9255-471f-b9c5-d0daaf04fdf5', 'ef1a3285-bf57-406a-a188-4d86e81afe5a', 'A01', 'Ghế thường', 90000.00, 'active', 'QR-CGV2026000001-A01'),
+    ('3719de09-5c19-4717-b476-12cf6e81fbc7', '2026-11-02 17:02:53.984+07', '2026-11-02 17:02:53.984+07', '8993f8f5-9255-471f-b9c5-d0daaf04fdf5', '9e5a1fa8-265b-4c06-99a8-cc6dbd221059', 'A02', 'Ghế thường', 90000.00, 'active', 'QR-CGV2026000001-A02'),
+    ('7ecdccf1-dacd-464d-83fa-cd0af1db932a', '2026-11-02 17:05:10.000+07', '2026-11-02 17:05:10.000+07', 'ecf3ddb2-70d3-4405-b138-e902f9a3353c', '63b41e1e-4b68-477f-a398-c6aef954fc47', 'A03', 'Ghế thường', 90000.00, 'active', 'QR-CGV2026000002-A03'),
+    ('c3c5983d-a496-49c9-9aeb-98fb20e908c6', '2026-11-02 17:05:10.000+07', '2026-11-02 17:05:10.000+07', 'ecf3ddb2-70d3-4405-b138-e902f9a3353c', 'ac306134-15da-46f2-85a2-bd4c83d6d9b7', 'A04', 'Ghế thường', 90000.00, 'active', 'QR-CGV2026000002-A04'),
+    ('618d4693-a8cb-486a-991c-8fac3612d00e', '2026-11-02 17:12:30.000+07', '2026-11-02 17:12:30.000+07', '485403d8-6b5f-4719-9455-5fb87cb92f5c', 'd9111a3c-8b5b-466c-a63c-2c317cdd09cd', 'A05', 'Ghế thường', 90000.00, 'active', 'QR-CGV2026000003-A05'),
+    ('4c646a8d-d908-437f-a210-9d6fd66d653d', '2026-11-02 17:12:30.000+07', '2026-11-02 17:12:30.000+07', '485403d8-6b5f-4719-9455-5fb87cb92f5c', 'f9b993eb-7b07-43a4-bf3f-f8c4358db93f', 'A06', 'Ghế thường', 90000.00, 'active', 'QR-CGV2026000003-A06'),
+    ('d1111111-1111-4111-a111-111111111111', '2026-11-05 10:30:00+07', '2026-11-05 10:30:00+07', 'b1111111-1111-4111-a111-111111111111', 'b1c94372-26a1-4322-af12-a9dc102d3b63', 'D01', 'Ghế VIP', 110000.00, 'active', 'QR-CGV2026000004-D01'),
+    ('d2222222-2222-4222-a222-222222222222', '2026-11-05 10:30:00+07', '2026-11-05 10:30:00+07', 'b1111111-1111-4111-a111-111111111111', 'cbdd32ca-2552-4658-8838-53190b76989f', 'D02', 'Ghế VIP', 110000.00, 'active', 'QR-CGV2026000004-D02'),
+    ('d3333333-3333-4333-a333-333333333333', now(), now(), 'b2222222-2222-4222-a222-222222222222', 'b3879450-b3fa-490a-9e5b-2efdd45ef1ad', 'B01', 'Ghế thường', 90000.00, 'active', 'QR-CGV2026000005-B01'),
+    ('d4444444-4444-4444-a444-444444444444', '2026-11-01 08:00:00+07', '2026-11-01 08:20:00+07', 'b3333333-3333-4333-a333-333333333333', 'ef1a3285-bf57-406a-a188-4d86e81afe5a', 'A01', 'Ghế thường', 90000.00, 'cancelled', 'QR-CGV2026000006-A01'),
+    ('d5555555-5555-4555-a555-555555555555', '2026-11-02 19:00:00+07', '2026-11-02 19:30:00+07', 'b4444444-4444-4444-a444-444444444444', 'f09c2497-9629-4d0f-856e-0e70d4e2ad0d', 'D01', 'Ghế VIP', 115000.00, 'cancelled', 'QR-BETA2026000007-D01'),
+    ('d6666666-6666-4666-a666-666666666666', '2026-11-02 19:00:00+07', '2026-11-02 19:30:00+07', 'b4444444-4444-4444-a444-444444444444', 'aaefdc33-2930-45ac-be6d-8db49dbef8a0', 'D02', 'Ghế VIP', 115000.00, 'cancelled', 'QR-BETA2026000007-D02');
+
+    INSERT INTO public.booking_combo (id, created_at, updated_at, booking_id, combo_id, quantity, unit_price, subtotal) VALUES
+    ('b493511c-bbf5-4939-8f25-9f578c23fd3f', '2026-11-02 17:02:53.984+07', '2026-11-02 17:02:53.984+07', '8993f8f5-9255-471f-b9c5-d0daaf04fdf5', 'cb4fb778-334e-4afe-bdf5-981b8a7f69da', 1, 89000.00, 89000.00),
+    ('22cebe31-6cca-4c42-a830-72ce120eab78', '2026-11-02 17:05:10.000+07', '2026-11-02 17:05:10.000+07', 'ecf3ddb2-70d3-4405-b138-e902f9a3353c', 'cc5ef555-dd69-4657-977f-db9b1c244a47', 1, 119000.00, 119000.00),
+    ('89d719a3-f802-4089-a49c-15b6758da930', '2026-11-02 17:12:30.000+07', '2026-11-02 17:12:30.000+07', '485403d8-6b5f-4719-9455-5fb87cb92f5c', '56698f25-90b9-43b2-b50b-c4fb132db349', 1, 199000.00, 199000.00),
+    ('c1111111-1111-4111-a111-111111111111', '2026-11-05 10:30:00+07', '2026-11-05 10:30:00+07', 'b1111111-1111-4111-a111-111111111111', '012943a4-7c3f-456f-b0f5-446ec2dc71b3', 1, 159000.00, 159000.00),
+    ('c2222222-2222-4222-a222-222222222222', now(), now(), 'b2222222-2222-4222-a222-222222222222', 'cb555555-5555-4555-a555-555555555555', 1, 65000.00, 65000.00);
+
+    INSERT INTO public.payment (id, created_at, updated_at, booking_id, method, amount, status, transaction_id, gateway_response, paid_at) VALUES
+    ('0a29e492-2b63-4a0d-a149-13aa79b64454', '2026-11-02 17:02:53.984+07', '2026-11-02 17:02:53.984+07', '8993f8f5-9255-471f-b9c5-d0daaf04fdf5', 'momo', 215200.00, 'success', 'MOMO_TXN_20261102_001', '{"partnerCode":"MOMO","resultCode":0,"message":"Successful"}', '2026-11-02 17:02:53.984+07'),
+    ('80b0db4e-139c-487c-bf75-77eaf5e1191c', '2026-11-02 17:05:10.000+07', '2026-11-02 17:05:10.000+07', 'ecf3ddb2-70d3-4405-b138-e902f9a3353c', 'vnpay', 299000.00, 'success', 'VNPAY_TXN_20261102_002', '{"vnp_ResponseCode":"00","vnp_Message":"Confirm Success"}', '2026-11-02 17:05:10.000+07'),
+    ('c9dceffc-2e02-4b1d-b9c8-7168c91fb707', '2026-11-02 17:12:30.000+07', '2026-11-02 17:12:30.000+07', '485403d8-6b5f-4719-9455-5fb87cb92f5c', 'zalopay', 379000.00, 'success', 'ZP_TXN_20261102_003', '{"returncode":1,"returnmessage":"Giao dich thanh cong"}', '2026-11-02 17:12:30.000+07'),
+    ('e1111111-1111-4111-a111-111111111111', '2026-11-05 10:35:00+07', '2026-11-05 10:35:00+07', 'b1111111-1111-4111-a111-111111111111', 'credit_card', 329000.00, 'success', 'VCB_VISA_20261105_004', '{"authCode":"892311","status":"APPROVED"}', '2026-11-05 10:35:00+07'),
+    ('e2222222-2222-4222-a222-222222222222', now(), now(), 'b2222222-2222-4222-a222-222222222222', 'banking', 155000.00, 'pending', 'VNPAY_PENDING_005', '{"status":"Awaiting_Customer_OTP"}', NULL),
+    ('e3333333-3333-4333-a333-333333333333', '2026-11-02 19:05:00+07', '2026-11-02 19:30:00+07', 'b4444444-4444-4444-a444-444444444444', 'momo', 230000.00, 'refunded', 'MOMO_REFUND_20261102_007', '{"resultCode":0,"message":"Refunded by customer request"}', '2026-11-02 19:05:00+07');
+
+    PERFORM set_config('app.seeding_mode', 'off', true);
+    RAISE NOTICE '>>> Seeding lại dữ liệu mẫu Thành viên 5 (7 bookings, 12 details, 5 combos, 6 payments) thành công!';
 END;
 $$;
 
@@ -517,13 +733,6 @@ $$;
 -- MỤC 2.3 (1.0 ĐIỂM): STORED PROCEDURES TRUY VẤN DỮ LIỆU (TRẢ VỀ REFCURSOR)
 -- =============================================================================
 
--- -----------------------------------------------------------------------------
--- 2.3.1 THỦ TỤC 1: TRA CỨU & TÌM KIẾM DANH SÁCH ĐƠN ĐẶT VÉ
--- (sp_get_user_booking_history)
--- Kết hợp >= 4 bảng: booking, users, showtime, movie (+ left join promotion)
--- Hỗ trợ lọc theo p_user_id (tùy chọn), p_status_filter, p_search, và sắp xếp ORDER BY.
--- Trả kết quả qua REFCURSOR để NestJS / Application đọc được (Mục 3.2).
--- -----------------------------------------------------------------------------
 CREATE OR REPLACE PROCEDURE public.sp_get_user_booking_history(
     p_user_id UUID DEFAULT NULL,
     p_status_filter VARCHAR(20) DEFAULT NULL,
@@ -567,6 +776,8 @@ BEGIN
             u.email AS customer_email,
             u.phone AS customer_phone,
             b.showtime_id,
+            c.name AS cinema_name,
+            r.name AS room_name,
             m.name AS movie_title,
             st.start_time AS show_time,
             b.promotion_id,
@@ -590,6 +801,8 @@ BEGIN
         INNER JOIN public.users u ON b.user_id = u.id
         INNER JOIN public.showtime st ON b.showtime_id = st.id
         INNER JOIN public.movie m ON st.movie_id = m.id
+        INNER JOIN public.room r ON st.room_id = r.id
+        INNER JOIN public.cinema c ON r.cinema_id = c.id
         LEFT JOIN public.promotion p ON b.promotion_id = p.id
         WHERE b.deleted_at IS NULL
           AND (p_user_id IS NULL OR b.user_id = p_user_id)
@@ -600,6 +813,7 @@ BEGIN
               OR lower(u.name) LIKE v_search_pattern
               OR lower(u.phone) LIKE v_search_pattern
               OR lower(m.name) LIKE v_search_pattern
+              OR lower(c.name) LIKE v_search_pattern
           )
         ORDER BY
             CASE WHEN v_sort_col = 'final_amount' AND v_sort_order = 'ASC' THEN b.final_amount END ASC,
@@ -613,14 +827,6 @@ BEGIN
 END;
 $$;
 
-
--- -----------------------------------------------------------------------------
--- 2.3.2 THỦ TỤC 2: BÁO CÁO DOANH THU THEO SUẤT CHIẾU & PHIM
--- (sp_report_showtime_revenue)
--- Kết hợp 5 bảng: showtime, movie, room, cinema, booking
--- Đầy đủ: COUNT, SUM, AVG cùng WHERE, GROUP BY, HAVING, ORDER BY.
--- Trả kết quả qua REFCURSOR để hiển thị lên màn hình báo cáo (Mục 3.3).
--- -----------------------------------------------------------------------------
 CREATE OR REPLACE PROCEDURE public.sp_report_showtime_revenue(
     p_from_date TIMESTAMPTZ DEFAULT NULL,
     p_to_date TIMESTAMPTZ DEFAULT NULL,

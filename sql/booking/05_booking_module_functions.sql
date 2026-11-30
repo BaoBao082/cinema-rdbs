@@ -2,17 +2,143 @@
 -- BÀI TẬP LỚN 2 - HỆ CƠ SỞ DỮ LIỆU (HK261)
 -- MODULE 5: BOOKING, COMBO & PAYMENT (THÀNH VIÊN 5)
 -- FILE: 05_booking_module_functions.sql
--- YÊU CẦU: Mục 2.4 - Viết 2 Functions có IF/LOOP, CURSOR tường minh, truy vấn
---          dữ liệu tính toán và validate tham số đầu vào.
+-- YÊU CẦU: Mục 2.4 - Functions có IF/LOOP, CURSOR tường minh, truy vấn & validate
 -- =============================================================================
 
 SET client_encoding = 'UTF8';
 
 -- -----------------------------------------------------------------------------
+-- HÀM HỖ TRỢ NGỮ NGHĨA: KIỂM TRA QUY TẮC CHỐNG LẺ 1 GHẾ TRONG CÙNG HÀNG
+-- (fn_check_single_empty_seat_for_booking)
+-- Quy tắc (BTL1 mục 3.2): Sau khi đặt các ghế trong đơn p_booking_id, trên mỗi hàng
+-- không được tạo ra đúng 1 ghế trống bị kẹp giữa 2 ghế đã đặt hoặc giữa ghế đã đặt
+-- với lối đi (col 01 / col cuối cùng), trừ khi cả hàng vốn chỉ còn đúng 1 ghế trống.
+-- -----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.fn_check_single_empty_seat_for_booking(
+    p_booking_id UUID
+)
+RETURNS VOID
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_showtime_id UUID;
+    v_room_id UUID;
+    v_row_rec RECORD;
+    v_seat_rec RECORD;
+    v_empty_run INT;
+    v_total_empty_in_row INT;
+    v_empty_seat_label VARCHAR(50);
+    v_prev_is_booked BOOLEAN;
+BEGIN
+    SELECT b.showtime_id, st.room_id
+    INTO v_showtime_id, v_room_id
+    FROM public.booking b
+    JOIN public.showtime st ON b.showtime_id = st.id
+    WHERE b.id = p_booking_id AND b.deleted_at IS NULL;
+
+    IF v_showtime_id IS NULL THEN
+        RETURN;
+    END IF;
+
+    -- Duyệt từng hàng ghế mà đơn hiện tại có chọn vé
+    FOR v_row_rec IN
+        SELECT DISTINCT s.row
+        FROM public.booking_detail bd
+        JOIN public.seat s ON bd.seat_id = s.id
+        WHERE bd.booking_id = p_booking_id
+          AND bd.status <> 'cancelled'
+          AND bd.deleted_at IS NULL
+    LOOP
+        v_empty_run := 0;
+        v_total_empty_in_row := 0;
+        v_prev_is_booked := FALSE;
+
+        SELECT COUNT(*) INTO v_total_empty_in_row
+        FROM public.seat s
+        WHERE s.room_id = v_room_id
+          AND s.row = v_row_rec.row
+          AND s.deleted_at IS NULL
+          AND NOT EXISTS (
+              SELECT 1
+              FROM public.booking_detail bd
+              JOIN public.booking b ON bd.booking_id = b.id
+              WHERE b.showtime_id = v_showtime_id
+                AND bd.seat_id = s.id
+                AND bd.status <> 'cancelled'
+                AND bd.deleted_at IS NULL
+                AND b.deleted_at IS NULL
+                AND (
+                    b.id = p_booking_id
+                    OR b.status = 'confirmed'
+                    OR (b.status = 'pending' AND (b.expired_at IS NULL OR b.expired_at > now()))
+                )
+          );
+
+        -- Ngoại lệ: cả hàng chỉ còn đúng 1 ghế trống (hoặc 0) thì cho phép
+        IF v_total_empty_in_row <= 1 THEN
+            CONTINUE;
+        END IF;
+
+        FOR v_seat_rec IN
+            SELECT
+                s.id,
+                (s.row || s.col) AS seat_label,
+                EXISTS (
+                    SELECT 1
+                    FROM public.booking_detail bd
+                    JOIN public.booking b ON bd.booking_id = b.id
+                    WHERE b.showtime_id = v_showtime_id
+                      AND bd.seat_id = s.id
+                      AND bd.status <> 'cancelled'
+                      AND bd.deleted_at IS NULL
+                      AND b.deleted_at IS NULL
+                      AND (
+                          b.id = p_booking_id
+                          OR b.status = 'confirmed'
+                          OR (b.status = 'pending' AND (b.expired_at IS NULL OR b.expired_at > now()))
+                      )
+                ) AS is_occupied,
+                EXISTS (
+                    SELECT 1
+                    FROM public.booking_detail bd2
+                    WHERE bd2.booking_id = p_booking_id
+                      AND bd2.seat_id = s.id
+                      AND bd2.status <> 'cancelled'
+                      AND bd2.deleted_at IS NULL
+                ) AS is_current_booking
+            FROM public.seat s
+            WHERE s.room_id = v_room_id
+              AND s.row = v_row_rec.row
+              AND s.deleted_at IS NULL
+            ORDER BY s.col ASC
+        LOOP
+            IF NOT v_seat_rec.is_occupied THEN
+                v_empty_run := v_empty_run + 1;
+                v_empty_seat_label := v_seat_rec.seat_label;
+            ELSE
+                -- Nếu vừa kết thúc 1 đoạn đúng 1 ghế trống bị kẹp (giữa lối đi đầu hàng hoặc ghế đã đặt)
+                IF v_empty_run = 1 AND (v_seat_rec.is_current_booking OR v_prev_is_booked) THEN
+                    RAISE EXCEPTION 'VI PHẠM QUY TẮC CHỐNG LẺ 1 GHẾ: Việc chọn ghế tại hàng "%" để lại đúng 1 ghế trống lẻ "%"! Vui lòng chọn liền kề.',
+                        v_row_rec.row, v_empty_seat_label;
+                END IF;
+                v_empty_run := 0;
+                v_prev_is_booked := v_seat_rec.is_current_booking;
+            END IF;
+        END LOOP;
+
+        -- Kiểm tra ghế trống đơn lẻ ở cuối hàng (kẹp giữa ghế vừa chọn và lối đi phải)
+        IF v_empty_run = 1 AND v_prev_is_booked THEN
+            RAISE EXCEPTION 'VI PHẠM QUY TẮC CHỐNG LẺ 1 GHẾ: Việc chọn ghế tại hàng "%" để lại đúng 1 ghế trống lẻ "%" sát lối đi!',
+                v_row_rec.row, v_empty_seat_label;
+        END IF;
+    END LOOP;
+END;
+$$;
+
+
+-- -----------------------------------------------------------------------------
 -- 2.4.1 HÀM 1: KIỂM TOÁN HIỆU QUẢ CHIẾT KHẤU & DOANH THU RÒNG MÃ KHUYẾN MÃI
 -- (fn_audit_promotion_discount_impact)
--- Sử dụng CURSOR duyệt từng đơn áp dụng khuyến mãi, LOOP + IF tách biệt đơn đã
--- thanh toán ('confirmed') với đơn đang giữ chỗ ('pending') để tính doanh thu thực.
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.fn_audit_promotion_discount_impact(
     p_promotion_id UUID,
@@ -46,7 +172,6 @@ DECLARE
     v_discount NUMERIC(14,2) := 0;
     v_net NUMERIC(14,2) := 0;
 BEGIN
-    -- 1. Validate tham số đầu vào
     IF p_promotion_id IS NULL THEN
         RAISE EXCEPTION 'Lỗi tham số: Mã chương trình khuyến mãi (p_promotion_id) không được để NULL!';
     END IF;
@@ -63,7 +188,6 @@ BEGIN
         RAISE EXCEPTION 'Không tìm thấy: Chương trình khuyến mãi ID "%" không tồn tại trong hệ thống!', p_promotion_id;
     END IF;
 
-    -- 2. Mở CURSOR và duyệt qua từng đơn bằng LOOP + IF
     OPEN cur_promo_bookings;
     LOOP
         FETCH cur_promo_bookings INTO v_rec;
@@ -80,7 +204,6 @@ BEGIN
     END LOOP;
     CLOSE cur_promo_bookings;
 
-    -- 3. Trả về bảng kết quả
     promotion_code := v_promo_code;
     confirmed_bookings_count := v_confirmed_cnt;
     pending_bookings_count := v_pending_cnt;
@@ -100,8 +223,6 @@ $$;
 -- -----------------------------------------------------------------------------
 -- 2.4.2 HÀM 2: ĐỐI SOÁT TÀI CHÍNH TỔNG TIỀN ĐẶT VÉ VÀ THANH TOÁN THEO NGÀY
 -- (fn_reconcile_daily_booking_payments)
--- Sử dụng CURSOR duyệt các đơn đặt vé theo ngày (múi giờ Asia/Ho_Chi_Minh),
--- đối chiếu số tiền phải thu trên BOOKING với tổng tiền giao dịch ở PAYMENT.
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.fn_reconcile_daily_booking_payments(
     p_check_date DATE,
@@ -136,7 +257,6 @@ DECLARE
     v_exp_rev NUMERIC(14,2) := 0;
     v_act_rev NUMERIC(14,2) := 0;
 BEGIN
-    -- 1. Validate tham số
     IF p_check_date IS NULL THEN
         RAISE EXCEPTION 'Lỗi tham số: Ngày đối soát kiểm toán (p_check_date) không được để trống!';
     END IF;
@@ -145,7 +265,6 @@ BEGIN
         RAISE EXCEPTION 'Lỗi tham số: Sai số cho phép (p_tolerance) không được âm (Giá trị: %)!', p_tolerance;
     END IF;
 
-    -- 2. Mở CURSOR và xử lý LOOP / IF
     OPEN cur_daily_bookings;
     LOOP
         FETCH cur_daily_bookings INTO v_rec;
@@ -186,7 +305,6 @@ BEGIN
     END LOOP;
     CLOSE cur_daily_bookings;
 
-    -- 3. Trả về kết quả đối soát
     reconcile_date := p_check_date;
     total_orders := v_total_cnt;
     balanced_orders := v_balanced_cnt;

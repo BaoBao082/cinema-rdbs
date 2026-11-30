@@ -51,7 +51,7 @@ export class BookingsService {
   }
 
   // ===========================================================================
-  // BTL2 MỤC 2.1 & 3.1: GỌI STORED PROCEDURES INSERT / UPDATE / DELETE
+  // BTL2 MỤC 2.1 & 3.1: GỌI STORED PROCEDURES INSERT / UPDATE / SOFT DELETE
   // ===========================================================================
 
   async createBookingViaProcedure(
@@ -111,7 +111,7 @@ export class BookingsService {
         id,
       ]);
       return {
-        message: `Xóa đơn đặt vé ${id} thành công qua Stored Procedure`,
+        message: `Xóa mềm đơn đặt vé ${id} thành công qua Stored Procedure (deleted_at = now())`,
       };
     } catch (error) {
       this.handleDatabaseError('sp_delete_booking', error);
@@ -204,9 +204,21 @@ export class BookingsService {
   }
 
   // ===========================================================================
-  // CHI TIẾT ĐƠN ĐẶT VÉ: GHẾ (BOOKING_DETAIL), COMBO (BOOKING_COMBO), PAYMENT
-  // Phục vụ trực tiếp demo Trigger 2.2.1 (chống trùng ghế) & Trigger 2.2.2 (tính tiền)
+  // CHI TIẾT ĐƠN ĐẶT VÉ: GHẾ (SP ATOMIC LOCK), COMBO, THANH TOÁN & SEEDING
   // ===========================================================================
+
+  async seedSampleDataViaProcedure(): Promise<{ message: string }> {
+    try {
+      await this.bookingRepository.query(
+        `CALL public.sp_seed_booking_sample_data()`,
+      );
+      return {
+        message: 'Đã chạy sp_seed_booking_sample_data() nạp lại dữ liệu mẫu thành công',
+      };
+    } catch (error) {
+      this.handleDatabaseError('sp_seed_booking_sample_data', error);
+    }
+  }
 
   async getBookingDetails(bookingId: string): Promise<{
     booking: any;
@@ -261,7 +273,7 @@ export class BookingsService {
       ),
       this.bookingRepository.query(
         `SELECT s.id, (s.row || s.col) AS seat_label, st_type.name AS seat_type_name,
-                st_type.surcharge,
+                st_type.code AS seat_type_code, st_type.surcharge,
                 EXISTS (
                   SELECT 1
                   FROM public.booking_detail bd
@@ -290,49 +302,18 @@ export class BookingsService {
   async addSeatToBooking(
     bookingId: string,
     dto: AddBookingSeatDto,
-  ): Promise<{ message: string }> {
+  ): Promise<{ message: string; detailId: string | null }> {
     try {
-      const seatRows = await this.bookingRepository.query(
-        `SELECT s.id, (s.row || s.col) AS seat_label, st_type.name AS seat_type_name,
-                st_type.surcharge, sh.base_price, b.booking_code
-         FROM public.booking b
-         JOIN public.showtime sh ON b.showtime_id = sh.id
-         JOIN public.seat s ON s.id = $2
-         JOIN public.seat_type st_type ON s.seat_type_id = st_type.id
-         WHERE b.id = $1 AND b.deleted_at IS NULL AND s.deleted_at IS NULL`,
+      const rows = await this.bookingRepository.query(
+        `CALL public.sp_add_booking_seat($1, $2, NULL)`,
         [bookingId, dto.seat_id],
       );
-
-      if (!seatRows.length) {
-        throw new NotFoundException(
-          'Không tìm thấy đơn đặt vé hoặc ghế ngồi được chọn!',
-        );
-      }
-
-      const info = seatRows[0];
-      const computedPrice =
-        Number(info.base_price || 0) + Number(info.surcharge || 0);
-      const qrCode = `QR-${info.booking_code}-${info.seat_label}`;
-
-      await this.bookingRepository.query(
-        `INSERT INTO public.booking_detail (booking_id, seat_id, seat_label, seat_type, price, status, qr_code)
-         VALUES ($1, $2, $3, $4, $5, 'active', $6)`,
-        [
-          bookingId,
-          dto.seat_id,
-          info.seat_label,
-          info.seat_type_name,
-          computedPrice,
-          qrCode,
-        ],
-      );
-
       return {
-        message: `Đã thêm ghế ${info.seat_label} (${computedPrice.toLocaleString('vi-VN')} đ) và tự động tính lại tổng tiền đơn`,
+        message: 'Đã thêm ghế (với khóa bản ghi DB FOR UPDATE NOWAIT) và cập nhật tổng tiền đơn',
+        detailId: rows?.[0]?.p_new_detail_id ?? null,
       };
     } catch (error) {
-      if (error instanceof NotFoundException) throw error;
-      this.handleDatabaseError('addSeatToBooking', error);
+      this.handleDatabaseError('sp_add_booking_seat', error);
     }
   }
 
@@ -382,6 +363,7 @@ export class BookingsService {
          SET quantity = public.booking_combo.quantity + EXCLUDED.quantity,
              unit_price = EXCLUDED.unit_price,
              subtotal = (public.booking_combo.quantity + EXCLUDED.quantity) * EXCLUDED.unit_price,
+             deleted_at = NULL,
              updated_at = now()`,
         [
           bookingId,
@@ -435,7 +417,7 @@ export class BookingsService {
       return await this.bookingRepository.manager.transaction(
         async (manager) => {
           const rows = await manager.query(
-            `SELECT id, booking_code, status, final_amount FROM public.booking WHERE id = $1 AND deleted_at IS NULL`,
+            `SELECT id, booking_code, status, final_amount FROM public.booking WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
             [bookingId],
           );
           if (!rows.length) {
@@ -463,7 +445,7 @@ export class BookingsService {
               dto.amount,
               payStatus,
               txnId,
-              JSON.stringify({ source: 'BTL2_WEB_UI', status: payStatus }),
+              JSON.stringify({ source: 'BTL2_BACKEND_API', status: payStatus }),
               paidAt,
             ],
           );
@@ -494,10 +476,6 @@ export class BookingsService {
     }
   }
 
-  // ===========================================================================
-  // DỮ LIỆU DANH MỤC PHỤC VỤ COMBO-BOX GIAO DIỆN MỤC 3 (USERS, SHOWTIMES, PROMOS)
-  // ===========================================================================
-
   async getFormLookups(): Promise<{
     users: any[];
     showtimes: any[];
@@ -506,14 +484,15 @@ export class BookingsService {
   }> {
     const [users, showtimes, promotions, combos] = await Promise.all([
       this.bookingRepository.query(
-        `SELECT u.id, u.code, u.name, u.email, u.phone, COALESCE(m.cgv_points, 0) AS cgv_points
+        `SELECT u.id, u.code, u.name, u.email, u.phone, u.dob, COALESCE(m.cgv_points, 0) AS cgv_points
          FROM public.users u
          LEFT JOIN public.membership m ON m.user_id = u.id AND m.deleted_at IS NULL
          WHERE u.deleted_at IS NULL AND u.is_active = true
          ORDER BY u.name ASC`,
       ),
       this.bookingRepository.query(
-        `SELECT st.id, m.name AS movie_title, r.name AS room_name, c.name AS cinema_name,
+        `SELECT st.id, m.name AS movie_title, m.rated AS movie_rated,
+                r.name AS room_name, c.name AS cinema_name,
                 st.start_time, st.base_price, st.status
          FROM public.showtime st
          JOIN public.movie m ON st.movie_id = m.id

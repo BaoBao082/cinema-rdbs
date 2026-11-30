@@ -4,7 +4,6 @@
 -- FILE: 01_booking_module_schema.sql
 -- YÊU CẦU: Mục 1.1 - Tạo bảng, Khóa chính, Khóa ngoại, CHECK & Semantic Constraints
 -- Các bảng phụ trách: booking, booking_detail, booking_combo, combo, payment, promotion
--- Tương thích đồng thời cả DB mới và DB đã chạy TypeORM migration.
 -- =============================================================================
 
 SET client_encoding = 'UTF8';
@@ -77,7 +76,6 @@ END $$;
 -- 2. TẠO CÁC BẢNG THUỘC PHÂN HỆ THÀNH VIÊN 5 (NẾU CHƯA TỒN TẠI)
 -- =============================================================================
 
--- 2.1 BẢNG COMBO (Bắp nước & Sản phẩm F&B)
 CREATE TABLE IF NOT EXISTS public.combo (
     id UUID DEFAULT public.uuid_generate_v4() NOT NULL,
     created_at TIMESTAMPTZ DEFAULT now() NOT NULL,
@@ -95,7 +93,6 @@ CREATE TABLE IF NOT EXISTS public.combo (
     CONSTRAINT PK_combo PRIMARY KEY (id)
 );
 
--- 2.2 BẢNG PROMOTION (Chương trình khuyến mãi / Voucher)
 CREATE TABLE IF NOT EXISTS public.promotion (
     id UUID DEFAULT public.uuid_generate_v4() NOT NULL,
     created_at TIMESTAMPTZ DEFAULT now() NOT NULL,
@@ -122,7 +119,6 @@ CREATE TABLE IF NOT EXISTS public.promotion (
     CONSTRAINT UQ_promotion_code UNIQUE (code)
 );
 
--- 2.3 BẢNG BOOKING (Hóa đơn đặt vé)
 CREATE TABLE IF NOT EXISTS public.booking (
     id UUID DEFAULT public.uuid_generate_v4() NOT NULL,
     created_at TIMESTAMPTZ DEFAULT now() NOT NULL,
@@ -148,7 +144,6 @@ CREATE TABLE IF NOT EXISTS public.booking (
     CONSTRAINT FK_booking_promotion FOREIGN KEY (promotion_id) REFERENCES public.promotion(id)
 );
 
--- 2.4 BẢNG BOOKING_DETAIL (Chi tiết vé từng ghế trong đơn)
 CREATE TABLE IF NOT EXISTS public.booking_detail (
     id UUID DEFAULT public.uuid_generate_v4() NOT NULL,
     created_at TIMESTAMPTZ DEFAULT now() NOT NULL,
@@ -166,7 +161,6 @@ CREATE TABLE IF NOT EXISTS public.booking_detail (
     CONSTRAINT FK_booking_detail_seat FOREIGN KEY (seat_id) REFERENCES public.seat(id)
 );
 
--- 2.5 BẢNG BOOKING_COMBO (Chi tiết bắp nước mua kèm trong đơn)
 CREATE TABLE IF NOT EXISTS public.booking_combo (
     id UUID DEFAULT public.uuid_generate_v4() NOT NULL,
     created_at TIMESTAMPTZ DEFAULT now() NOT NULL,
@@ -182,7 +176,6 @@ CREATE TABLE IF NOT EXISTS public.booking_combo (
     CONSTRAINT FK_booking_combo_combo FOREIGN KEY (combo_id) REFERENCES public.combo(id)
 );
 
--- 2.6 BẢNG PAYMENT (Giao dịch thanh toán hóa đơn)
 CREATE TABLE IF NOT EXISTS public.payment (
     id UUID DEFAULT public.uuid_generate_v4() NOT NULL,
     created_at TIMESTAMPTZ DEFAULT now() NOT NULL,
@@ -202,10 +195,9 @@ CREATE TABLE IF NOT EXISTS public.payment (
 
 -- =============================================================================
 -- 3. ÁP DỤNG BỔ SUNG CÁC RÀNG BUỘC CHECK / UNIQUE / CASCADE QUA ALTER TABLE
--- (Đảm bảo áp dụng đầy đủ kể cả khi bảng đã được tạo sẵn từ TypeORM migration)
 -- =============================================================================
 
--- 3.1 Ràng buộc bảng COMBO
+-- 3.1 COMBO
 ALTER TABLE public.combo DROP CONSTRAINT IF EXISTS CK_combo_name_not_empty;
 ALTER TABLE public.combo ADD CONSTRAINT CK_combo_name_not_empty
     CHECK (length(trim(name)) >= 2);
@@ -218,7 +210,7 @@ ALTER TABLE public.combo DROP CONSTRAINT IF EXISTS CK_combo_display_order;
 ALTER TABLE public.combo ADD CONSTRAINT CK_combo_display_order
     CHECK (display_order >= 0);
 
--- 3.2 Ràng buộc bảng PROMOTION
+-- 3.2 PROMOTION
 ALTER TABLE public.promotion DROP CONSTRAINT IF EXISTS CK_promotion_discount_value;
 ALTER TABLE public.promotion ADD CONSTRAINT CK_promotion_discount_value
     CHECK (discount_value > 0);
@@ -247,7 +239,11 @@ ALTER TABLE public.promotion DROP CONSTRAINT IF EXISTS CK_promotion_per_user_lim
 ALTER TABLE public.promotion ADD CONSTRAINT CK_promotion_per_user_limit
     CHECK (per_user_limit IS NULL OR per_user_limit > 0);
 
--- 3.3 Ràng buộc bảng BOOKING
+-- 3.3 BOOKING
+ALTER TABLE public.booking DROP CONSTRAINT IF EXISTS CK_booking_code_not_empty;
+ALTER TABLE public.booking ADD CONSTRAINT CK_booking_code_not_empty
+    CHECK (length(trim(booking_code)) >= 3);
+
 ALTER TABLE public.booking DROP CONSTRAINT IF EXISTS CK_booking_ticket_total;
 ALTER TABLE public.booking ADD CONSTRAINT CK_booking_ticket_total
     CHECK (ticket_total >= 0);
@@ -276,7 +272,7 @@ ALTER TABLE public.booking DROP CONSTRAINT IF EXISTS CK_booking_confirmed_time;
 ALTER TABLE public.booking ADD CONSTRAINT CK_booking_confirmed_time
     CHECK (status <> 'confirmed'::public.booking_status_enum OR confirmed_at IS NOT NULL);
 
--- 3.4 Ràng buộc bảng BOOKING_DETAIL
+-- 3.4 BOOKING_DETAIL
 ALTER TABLE public.booking_detail DROP CONSTRAINT IF EXISTS UQ_booking_detail_booking_seat;
 ALTER TABLE public.booking_detail ADD CONSTRAINT UQ_booking_detail_booking_seat
     UNIQUE (booking_id, seat_id);
@@ -285,7 +281,7 @@ ALTER TABLE public.booking_detail DROP CONSTRAINT IF EXISTS CK_booking_detail_pr
 ALTER TABLE public.booking_detail ADD CONSTRAINT CK_booking_detail_price
     CHECK (price >= 0);
 
--- 3.5 Ràng buộc bảng BOOKING_COMBO
+-- 3.5 BOOKING_COMBO
 ALTER TABLE public.booking_combo DROP CONSTRAINT IF EXISTS UQ_booking_combo_booking_combo;
 ALTER TABLE public.booking_combo ADD CONSTRAINT UQ_booking_combo_booking_combo
     UNIQUE (booking_id, combo_id);
@@ -302,7 +298,7 @@ ALTER TABLE public.booking_combo DROP CONSTRAINT IF EXISTS CK_booking_combo_subt
 ALTER TABLE public.booking_combo ADD CONSTRAINT CK_booking_combo_subtotal
     CHECK (subtotal = quantity * unit_price);
 
--- 3.6 Ràng buộc bảng PAYMENT
+-- 3.6 PAYMENT
 ALTER TABLE public.payment DROP CONSTRAINT IF EXISTS CK_payment_amount;
 ALTER TABLE public.payment ADD CONSTRAINT CK_payment_amount
     CHECK (amount > 0);
@@ -312,7 +308,6 @@ ALTER TABLE public.payment ADD CONSTRAINT CK_payment_paid_at
     CHECK (status <> 'success'::public.payment_status_enum OR paid_at IS NOT NULL);
 
 -- 3.7 Chuẩn hóa các FK trỏ từ bảng con về public.booking sang ON DELETE CASCADE
--- (Phòng trường hợp TypeORM migration trước đó tạo FK với ON DELETE NO ACTION)
 DO $$
 DECLARE
     v_con RECORD;
@@ -349,6 +344,7 @@ CREATE INDEX IF NOT EXISTS IDX_promotion_active_dates ON public.promotion(is_act
 CREATE INDEX IF NOT EXISTS IDX_booking_user_id ON public.booking(user_id);
 CREATE INDEX IF NOT EXISTS IDX_booking_showtime_id ON public.booking(showtime_id);
 CREATE INDEX IF NOT EXISTS IDX_booking_status ON public.booking(status);
+CREATE INDEX IF NOT EXISTS IDX_booking_active_showtime ON public.booking(showtime_id, status) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS IDX_booking_detail_booking_id ON public.booking_detail(booking_id);
 CREATE INDEX IF NOT EXISTS IDX_booking_detail_seat_id ON public.booking_detail(seat_id);
 CREATE INDEX IF NOT EXISTS IDX_booking_combo_booking_id ON public.booking_combo(booking_id);
