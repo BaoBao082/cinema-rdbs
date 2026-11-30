@@ -1,148 +1,244 @@
--- FUNCTION 1: Tính doanh thu tối đa của 1 phòng chiếu khi lấp đầy 100% ghế
---   * Validate: p_room_id không NULL & tồn tại, p_base_price > 0.
---   * Xác định phụ phí định dạng phòng (IMAX, 4DX, Gold Class, L'Amour...) bằng IF/ELSIF.
---   * Dùng CURSOR + LOOP duyệt từng ghế (JOIN seat_type) để cộng dồn doanh thu.
+SET client_encoding = 'UTF8';
+
+-- Dọn chữ ký cũ (nếu có thay đổi cấu trúc cột RETURNS TABLE từ bản trước)
+DROP FUNCTION IF EXISTS public.fn_calc_room_max_revenue(UUID, INT, NUMERIC);
+DROP FUNCTION IF EXISTS public.fn_classify_cinema_tier(UUID);
+
+-- 2.4.1 HÀM 1: TÍNH DOANH THU TỐI ĐA CỦA 1 PHÒNG CHIẾU KHI LẤP ĐẦY 100% GHẾ
+-- (fn_calc_room_max_revenue)
+-- Nhận khóa tổ hợp phòng (p_cinema_id, p_room_no) đúng theo Mapping.
+-- Sử dụng IF/ELSIF xác định phụ phí định dạng theo 3 lớp con EERD (imax, 4dx,
+-- standard kèm thuộc tính is_3d_supported), mở CURSOR + LOOP duyệt từng ghế
+-- còn hoạt động (JOIN public.type) để cộng dồn doanh thu và thống kê cơ cấu ghế.
 
 CREATE OR REPLACE FUNCTION public.fn_calc_room_max_revenue(
-    p_room_id    UUID,
+    p_cinema_id  UUID,
+    p_room_no    INT,
     p_base_price NUMERIC
 )
-RETURNS NUMERIC(14,2)
+RETURNS TABLE (
+    cinema_name      VARCHAR(200),
+    room_no          INT,
+    room_name        VARCHAR(100),
+    room_type        TEXT,
+    room_status      TEXT,
+    total_seats      INT,
+    standard_seats   INT,
+    premium_seats    INT,
+    format_surcharge NUMERIC(12,2),
+    max_revenue      NUMERIC(14,2),
+    revenue_summary  TEXT
+)
 LANGUAGE plpgsql
 AS $$
 DECLARE
-    v_room_type        public.room_room_type_enum;
-    v_format_surcharge NUMERIC(12,2) := 0;
-    v_seat_surcharge   NUMERIC(12,2);
-    v_total_revenue    NUMERIC(14,2) := 0;
-
     cur_seats CURSOR FOR
-        SELECT st.surcharge
+        SELECT t.surcharge, t.seat_category
         FROM public.seat s
-        JOIN public.seat_type st ON st.id = s.seat_type_id
-        WHERE s.room_id = p_room_id
-          AND s.deleted_at IS NULL;
+        INNER JOIN public.type t ON t.id = s.type_id
+        WHERE s.cinema_id  = p_cinema_id
+          AND s.room_no    = p_room_no
+          AND s.deleted_at IS NULL
+          AND t.deleted_at IS NULL;
+
+    v_rec               RECORD;
+    v_cinema_name       VARCHAR(200);
+    v_room_name         VARCHAR(100);
+    v_room_type         public.room_room_type_enum;
+    v_room_status       public.room_status_enum;
+    v_is_3d             BOOLEAN;
+    v_format_surcharge  NUMERIC(12,2) := 0;
+    v_seat_cnt          INT := 0;
+    v_standard_seat_cnt INT := 0;
+    v_premium_seat_cnt  INT := 0;
+    v_total_revenue     NUMERIC(14,2) := 0;
 BEGIN
     -- 1. Validate tham số đầu vào
-    IF p_room_id IS NULL THEN
-        RAISE EXCEPTION 'Lỗi tham số [p_room_id]: Mã phòng chiếu không được để trống.';
+    IF p_cinema_id IS NULL THEN
+        RAISE EXCEPTION 'Lỗi tham số: Mã cụm rạp (p_cinema_id) không được để NULL!';
+    END IF;
+
+    IF p_room_no IS NULL OR p_room_no <= 0 THEN
+        RAISE EXCEPTION 'Lỗi tham số: Số phòng (p_room_no) phải lớn hơn 0 (Giá trị: %)!', p_room_no;
     END IF;
 
     IF p_base_price IS NULL OR p_base_price <= 0 THEN
-        RAISE EXCEPTION 'Lỗi tham số [p_base_price]: Giá vé cơ bản phải lớn hơn 0 (đang nhập: %).', p_base_price;
+        RAISE EXCEPTION 'Lỗi tham số: Giá vé cơ bản (p_base_price) phải lớn hơn 0 (Giá trị: %)!', p_base_price;
     END IF;
 
-    SELECT room_type INTO v_room_type
-    FROM public.room
-    WHERE id = p_room_id
-      AND deleted_at IS NULL;
+    SELECT c.name, r.name, r.room_type, r.status, r.is_3d_supported
+    INTO v_cinema_name, v_room_name, v_room_type, v_room_status, v_is_3d
+    FROM public.room r
+    INNER JOIN public.cinema c ON c.id = r.cinema_id
+    WHERE r.cinema_id  = p_cinema_id
+      AND r.room_no    = p_room_no
+      AND r.deleted_at IS NULL
+      AND c.deleted_at IS NULL;
 
     IF NOT FOUND THEN
-        RAISE EXCEPTION 'Lỗi không tìm thấy [p_room_id]: Phòng chiếu "%" không tồn tại.', p_room_id;
+        RAISE EXCEPTION 'Không tìm thấy: Phòng số % tại cụm rạp ID "%" không tồn tại hoặc đã bị xóa!',
+            p_room_no, p_cinema_id;
     END IF;
 
-    -- 2. Xác định phụ phí định dạng phòng chiếu bằng IF / ELSIF
-    IF v_room_type = 'imax' THEN
+    -- 2. Xác định phụ phí định dạng phòng chiếu theo 3 lớp con EERD bằng IF / ELSIF
+    IF v_room_type = 'imax'::public.room_room_type_enum THEN
         v_format_surcharge := 50000;
-    ELSIF v_room_type IN ('4dx', 'ultra_4dx') THEN
+    ELSIF v_room_type = '4dx'::public.room_room_type_enum THEN
         v_format_surcharge := 40000;
-    ELSIF v_room_type = 'golden_class' THEN
-        v_format_surcharge := 100000;
-    ELSIF v_room_type = 'lamour' THEN
-        v_format_surcharge := 150000;
-    ELSIF v_room_type IN ('starium', 'infinity') THEN
-        v_format_surcharge := 30000;
-    ELSIF v_room_type = 'standard_3d' THEN
+    ELSIF v_room_type = 'standard'::public.room_room_type_enum AND v_is_3d IS TRUE THEN
         v_format_surcharge := 20000;
     ELSE
         v_format_surcharge := 0;
     END IF;
 
-    -- 3. Duyệt từng ghế trong phòng bằng CURSOR và LOOP
+    -- 3. Mở CURSOR và duyệt từng ghế bằng LOOP + IF
     OPEN cur_seats;
     LOOP
-        FETCH cur_seats INTO v_seat_surcharge;
+        FETCH cur_seats INTO v_rec;
         EXIT WHEN NOT FOUND;
+
+        v_seat_cnt := v_seat_cnt + 1;
+
+        IF v_rec.seat_category = 'standard'::public.type_seat_category_enum THEN
+            v_standard_seat_cnt := v_standard_seat_cnt + 1;
+        ELSE
+            v_premium_seat_cnt := v_premium_seat_cnt + 1;
+        END IF;
 
         v_total_revenue := v_total_revenue
                          + p_base_price
                          + v_format_surcharge
-                         + COALESCE(v_seat_surcharge, 0);
+                         + COALESCE(v_rec.surcharge, 0);
     END LOOP;
     CLOSE cur_seats;
 
-    RETURN v_total_revenue;
+    -- 4. Trả về bảng kết quả
+    cinema_name      := v_cinema_name;
+    room_no          := p_room_no;
+    room_name        := v_room_name;
+    room_type        := v_room_type::TEXT;
+    room_status      := v_room_status::TEXT;
+    total_seats      := v_seat_cnt;
+    standard_seats   := v_standard_seat_cnt;
+    premium_seats    := v_premium_seat_cnt;
+    format_surcharge := v_format_surcharge;
+    max_revenue      := v_total_revenue;
+    revenue_summary  := format(
+        '%s - %s (%s): %s ghế (%s thường, %s phụ thu), Phụ phí phòng: %s VNĐ, Doanh thu tối đa: %s VNĐ',
+        v_cinema_name, v_room_name, v_room_type, v_seat_cnt,
+        v_standard_seat_cnt, v_premium_seat_cnt, v_format_surcharge, v_total_revenue
+    );
+
+    RETURN NEXT;
 END;
 $$;
 
 
 
--- FUNCTION 2: Phân hạng cụm rạp (Flagship / Premium / Standard / Empty / Inactive)
---   * Validate: p_cinema_id không NULL & tồn tại trong bảng cinema.
---   * Dùng CURSOR + LOOP duyệt toàn bộ phòng thuộc cụm rạp để đếm tổng số phòng,
---     số phòng cao cấp (premium) và tổng sức chứa ghế.
---   * Phân loại hạng rạp bằng IF / ELSIF.
+-- 2.4.2 HÀM 2: PHÂN HẠNG CỤM RẠP (Flagship / Premium / Standard / Empty / Inactive)
+-- (fn_classify_cinema_tier)
+-- Sử dụng CURSOR duyệt toàn bộ phòng chưa xóa mềm thuộc cụm rạp, LOOP + IF
+-- tách biệt phòng 'active', 'maintenance', 'inactive', đếm số phòng định dạng
+-- cao cấp ('imax', '4dx') và tổng sức chứa hoạt động để xếp hạng cụm rạp.
 
-CREATE OR REPLACE FUNCTION public.fn_classify_cinema_tier(p_cinema_id UUID)
-RETURNS VARCHAR
+CREATE OR REPLACE FUNCTION public.fn_classify_cinema_tier(
+    p_cinema_id UUID
+)
+RETURNS TABLE (
+    cinema_name         VARCHAR(200),
+    district            VARCHAR(100),
+    city                VARCHAR(100),
+    active_rooms        INT,
+    maintenance_rooms   INT,
+    inactive_rooms      INT,
+    premium_rooms       INT,
+    active_capacity     INT,
+    cinema_tier         VARCHAR(30),
+    classification_note TEXT
+)
 LANGUAGE plpgsql
 AS $$
 DECLARE
-    v_is_active     BOOLEAN;
-    v_room_type     TEXT;
-    v_seats         INT;
-    v_total_rooms   INT := 0;
-    v_premium_rooms INT := 0;
-    v_total_seats   INT := 0;
-
     cur_rooms CURSOR FOR
-        SELECT room_type::TEXT, total_seats
-        FROM public.room
-        WHERE cinema_id = p_cinema_id
-          AND deleted_at IS NULL;
+        SELECT r.room_type, r.status, r.total_seats
+        FROM public.room r
+        WHERE r.cinema_id  = p_cinema_id
+          AND r.deleted_at IS NULL;
+
+    v_rec               RECORD;
+    v_cinema            RECORD;
+    v_active_rooms      INT := 0;
+    v_maintenance_rooms INT := 0;
+    v_inactive_rooms    INT := 0;
+    v_premium_rooms     INT := 0;
+    v_active_capacity   INT := 0;
+    v_tier              VARCHAR(30);
 BEGIN
     -- 1. Validate tham số đầu vào
     IF p_cinema_id IS NULL THEN
-        RAISE EXCEPTION 'Lỗi tham số [p_cinema_id]: Mã cụm rạp không được để trống.';
+        RAISE EXCEPTION 'Lỗi tham số: Mã cụm rạp (p_cinema_id) không được để NULL!';
     END IF;
 
-    SELECT is_active INTO v_is_active
-    FROM public.cinema
-    WHERE id = p_cinema_id
-      AND deleted_at IS NULL;
+    SELECT c.name, c.district, c.city, c.is_active
+    INTO v_cinema
+    FROM public.cinema c
+    WHERE c.id         = p_cinema_id
+      AND c.deleted_at IS NULL;
 
     IF NOT FOUND THEN
-        RAISE EXCEPTION 'Lỗi không tìm thấy [p_cinema_id]: Cụm rạp "%" không tồn tại.', p_cinema_id;
+        RAISE EXCEPTION 'Không tìm thấy: Cụm rạp ID "%" không tồn tại hoặc đã bị xóa!', p_cinema_id;
     END IF;
 
-    IF v_is_active = FALSE THEN
-        RETURN 'Inactive';
-    END IF;
-
-    -- 2. Duyệt từng phòng của cụm rạp bằng CURSOR và LOOP + IF
+    -- 2. Mở CURSOR và xử lý LOOP / IF phân loại trạng thái & định dạng từng phòng
     OPEN cur_rooms;
     LOOP
-        FETCH cur_rooms INTO v_room_type, v_seats;
+        FETCH cur_rooms INTO v_rec;
         EXIT WHEN NOT FOUND;
 
-        v_total_rooms := v_total_rooms + 1;
-        v_total_seats := v_total_seats + COALESCE(v_seats, 0);
+        IF v_rec.status = 'active'::public.room_status_enum THEN
+            v_active_rooms    := v_active_rooms + 1;
+            v_active_capacity := v_active_capacity + COALESCE(v_rec.total_seats, 0);
 
-        IF v_room_type IN ('imax', '4dx', 'ultra_4dx', 'golden_class', 'lamour', 'starium', 'infinity') THEN
-            v_premium_rooms := v_premium_rooms + 1;
+            IF v_rec.room_type IN ('imax'::public.room_room_type_enum, '4dx'::public.room_room_type_enum) THEN
+                v_premium_rooms := v_premium_rooms + 1;
+            END IF;
+        ELSIF v_rec.status = 'maintenance'::public.room_status_enum THEN
+            v_maintenance_rooms := v_maintenance_rooms + 1;
+        ELSIF v_rec.status = 'inactive'::public.room_status_enum THEN
+            v_inactive_rooms := v_inactive_rooms + 1;
         END IF;
     END LOOP;
     CLOSE cur_rooms;
 
-    -- 3. Phân hạng cụm rạp
-    IF v_total_rooms = 0 THEN
-        RETURN 'Empty';
-    ELSIF v_premium_rooms >= 2 AND v_total_seats >= 500 THEN
-        RETURN 'Flagship';
+    -- 3. Phân hạng cụm rạp bằng IF / ELSIF
+    IF v_cinema.is_active = FALSE THEN
+        v_tier := 'Inactive';
+    ELSIF v_active_rooms = 0 THEN
+        v_tier := 'Empty';
+    ELSIF v_premium_rooms >= 2 AND v_active_capacity >= 400 THEN
+        v_tier := 'Flagship';
     ELSIF v_premium_rooms >= 1 THEN
-        RETURN 'Premium';
+        v_tier := 'Premium';
     ELSE
-        RETURN 'Standard';
+        v_tier := 'Standard';
     END IF;
+
+    -- 4. Trả về bảng kết quả
+    cinema_name         := v_cinema.name;
+    district            := v_cinema.district;
+    city                := v_cinema.city;
+    active_rooms        := v_active_rooms;
+    maintenance_rooms   := v_maintenance_rooms;
+    inactive_rooms      := v_inactive_rooms;
+    premium_rooms       := v_premium_rooms;
+    active_capacity     := v_active_capacity;
+    cinema_tier         := v_tier;
+    classification_note := format(
+        'Cụm rạp %s xếp hạng [%s]: %s phòng hoạt động (%s phòng IMAX/4DX, %s bảo trì, %s ngưng hoạt động), tổng sức chứa hoạt động %s ghế.',
+        v_cinema.name, v_tier, v_active_rooms, v_premium_rooms,
+        v_maintenance_rooms, v_inactive_rooms, v_active_capacity
+    );
+
+    RETURN NEXT;
 END;
 $$;
