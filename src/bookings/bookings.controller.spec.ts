@@ -21,7 +21,7 @@ describe('BookingsController', () => {
       message: 'Cập nhật đơn đặt vé thành công',
     }),
     deleteBookingViaProcedure: jest.fn().mockResolvedValue({
-      message: 'Xóa đơn đặt vé thành công',
+      message: 'Xóa mềm đơn đặt vé thành công',
     }),
     getBookingListViaProcedure: jest.fn().mockResolvedValue([
       {
@@ -40,21 +40,6 @@ describe('BookingsController', () => {
       reconcile_date: '2026-11-02',
       unbalanced_orders: 0,
     }),
-    getFormLookups: jest.fn().mockResolvedValue({
-      users: [],
-      showtimes: [],
-      promotions: [],
-      combos: [],
-    }),
-    seedSampleDataViaProcedure: jest.fn().mockResolvedValue({
-      message: 'Seed OK',
-    }),
-    getBookingDetails: jest.fn(),
-    addSeatToBooking: jest.fn(),
-    removeSeatFromBooking: jest.fn(),
-    addComboToBooking: jest.fn(),
-    removeComboFromBooking: jest.fn(),
-    createPaymentForBooking: jest.fn(),
   };
 
   beforeEach(async () => {
@@ -93,6 +78,29 @@ describe('BookingsController', () => {
     expect(service.createBookingViaProcedure).toHaveBeenCalledWith(dto);
   });
 
+  it('should call updateBookingViaProcedure', async () => {
+    const dto = { status: 'confirmed' };
+    const res = await controller.updateViaProcedure(
+      'b2222222-2222-4222-a222-222222222222',
+      dto,
+    );
+    expect(res.message).toContain('Cập nhật');
+    expect(service.updateBookingViaProcedure).toHaveBeenCalledWith(
+      'b2222222-2222-4222-a222-222222222222',
+      dto,
+    );
+  });
+
+  it('should call deleteBookingViaProcedure', async () => {
+    const res = await controller.deleteViaProcedure(
+      'b2222222-2222-4222-a222-222222222222',
+    );
+    expect(res.message).toContain('Xóa mềm');
+    expect(service.deleteBookingViaProcedure).toHaveBeenCalledWith(
+      'b2222222-2222-4222-a222-222222222222',
+    );
+  });
+
   it('should call getBookingListViaProcedure', async () => {
     const query = { status: 'confirmed', search: 'CGV2026' };
     const res = await controller.getBookingListViaProcedure(query);
@@ -100,9 +108,31 @@ describe('BookingsController', () => {
     expect(service.getBookingListViaProcedure).toHaveBeenCalledWith(query);
   });
 
+  it('should call getShowtimeRevenueReportViaProcedure', async () => {
+    const query = { min_revenue: 100000 };
+    await controller.getShowtimeRevenueViaProcedure(query);
+    expect(service.getShowtimeRevenueReportViaProcedure).toHaveBeenCalledWith(
+      query,
+    );
+  });
+
+  it('should call auditPromotionViaFunction', async () => {
+    const res = await controller.auditPromotionViaFunction(
+      'a3d45699-819d-43ce-945f-3b5c9a06d076',
+      { min_booking_amount: 0 },
+    );
+    expect(res.promotion_code).toBe('SUMMER2024');
+    expect(service.auditPromotionViaFunction).toHaveBeenCalledWith(
+      'a3d45699-819d-43ce-945f-3b5c9a06d076',
+      0,
+    );
+  });
+
   it('should call reconcileDailyPaymentsViaFunction', async () => {
-    const query = { check_date: '2026-11-02', tolerance: 0.01 };
-    const res = await controller.reconcileDailyPaymentsViaFunction(query);
+    const res = await controller.reconcileDailyPaymentsViaFunction({
+      check_date: '2026-11-02',
+      tolerance: 0.01,
+    });
     expect(res.unbalanced_orders).toBe(0);
     expect(service.reconcileDailyPaymentsViaFunction).toHaveBeenCalledWith(
       '2026-11-02',

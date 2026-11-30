@@ -179,7 +179,7 @@ DELETE FROM public.payment WHERE id IN (
     'e1111111-1111-4111-a111-111111111111',
     'e2222222-2222-4222-a222-222222222222',
     'e3333333-3333-4333-a333-333333333333'
-) OR booking_id IN (SELECT id FROM public.booking WHERE booking_code ~ '^(DEMO_|CONFLICT_|SWEET_ODD_|GAP_B02_|TEST_)');
+) OR booking_id IN (SELECT id FROM public.booking WHERE booking_code ~ '^(DEMO_|CONFLICT_|TEST_)');
 
 DELETE FROM public.booking_combo WHERE id IN (
     'b493511c-bbf5-4939-8f25-9f578c23fd3f',
@@ -187,7 +187,7 @@ DELETE FROM public.booking_combo WHERE id IN (
     '89d719a3-f802-4089-a49c-15b6758da930',
     'c1111111-1111-4111-a111-111111111111',
     'c2222222-2222-4222-a222-222222222222'
-) OR booking_id IN (SELECT id FROM public.booking WHERE booking_code ~ '^(DEMO_|CONFLICT_|SWEET_ODD_|GAP_B02_|TEST_)');
+) OR booking_id IN (SELECT id FROM public.booking WHERE booking_code ~ '^(DEMO_|CONFLICT_|TEST_)');
 
 DELETE FROM public.booking_detail WHERE id IN (
     'c2fba7e5-d996-4b97-ac74-bba36ea54647',
@@ -202,7 +202,7 @@ DELETE FROM public.booking_detail WHERE id IN (
     'd4444444-4444-4444-a444-444444444444',
     'd5555555-5555-4555-a555-555555555555',
     'd6666666-6666-4666-a666-666666666666'
-) OR booking_id IN (SELECT id FROM public.booking WHERE booking_code ~ '^(DEMO_|CONFLICT_|SWEET_ODD_|GAP_B02_|TEST_)');
+) OR booking_id IN (SELECT id FROM public.booking WHERE booking_code ~ '^(DEMO_|CONFLICT_|TEST_)');
 
 DELETE FROM public.booking WHERE id IN (
     '8993f8f5-9255-471f-b9c5-d0daaf04fdf5',
@@ -212,7 +212,7 @@ DELETE FROM public.booking WHERE id IN (
     'b2222222-2222-4222-a222-222222222222',
     'b3333333-3333-4333-a333-333333333333',
     'b4444444-4444-4444-a444-444444444444'
-) OR booking_code ~ '^(DEMO_|CONFLICT_|SWEET_ODD_|GAP_B02_|TEST_)';
+) OR booking_code ~ '^(DEMO_|CONFLICT_|TEST_)';
 
 
 -- =============================================================================

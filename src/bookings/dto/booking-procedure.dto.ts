@@ -171,7 +171,7 @@ export class QueryShowtimeRevenueDto {
   @Min(0)
   min_revenue?: number;
 
-  @ApiPropertyOptional({ example: 'Mai' })
+  @ApiPropertyOptional({ example: 'Lật Mặt 7' })
   @Transform(emptyToUndefined)
   @IsOptional()
   @IsString()
@@ -200,72 +200,4 @@ export class ReconcileDailyPaymentsQueryDto {
   @IsNumber()
   @Min(0)
   tolerance?: number;
-}
-
-export class AddBookingSeatDto {
-  @ApiProperty({ example: 'ef1a3285-bf57-406a-a188-4d86e81afe5a' })
-  @IsUUID()
-  seat_id: string;
-}
-
-export class AddBookingComboDto {
-  @ApiProperty({ example: 'cb4fb778-334e-4afe-bdf5-981b8a7f69da' })
-  @IsUUID()
-  combo_id: string;
-
-  @ApiProperty({ example: 1, default: 1 })
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  quantity: number;
-}
-
-export class CreateBookingPaymentDto {
-  @ApiProperty({
-    example: 'momo',
-    enum: [
-      'credit_card',
-      'momo',
-      'zalopay',
-      'vnpay',
-      'banking',
-      'cgv_giftcard',
-      'cgv_point',
-      'cash',
-      'shopeepay',
-    ],
-  })
-  @IsIn([
-    'credit_card',
-    'momo',
-    'zalopay',
-    'vnpay',
-    'banking',
-    'cgv_giftcard',
-    'cgv_point',
-    'cash',
-    'shopeepay',
-  ])
-  method: string;
-
-  @ApiProperty({ example: 165000 })
-  @Type(() => Number)
-  @IsNumber()
-  @Min(1)
-  amount: number;
-
-  @ApiPropertyOptional({
-    example: 'success',
-    enum: ['pending', 'success', 'failed'],
-  })
-  @Transform(emptyToUndefined)
-  @IsOptional()
-  @IsIn(['pending', 'success', 'failed'])
-  status?: string;
-
-  @ApiPropertyOptional({ example: 'MOMO_DEMO_001' })
-  @Transform(emptyToUndefined)
-  @IsOptional()
-  @IsString()
-  transaction_id?: string;
 }
