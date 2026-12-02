@@ -39,7 +39,7 @@ $$;
 
 -- Case 1.4: UPDATE thông tin người dùng
 CALL sp_update_user(
-    '11111111-1111-1111-1111-111111111101', 
+    'd3898472-1438-4ab2-abb4-3e18d2e50c43', 
     'Nguyễn Văn An (Đã Đổi Tên)', 
     '0912345999', 
     'Đà Nẵng', 
@@ -48,7 +48,7 @@ CALL sp_update_user(
 
 -- Case 1.5: DELETE - Test trường hợp bị từ chối do có điểm hoặc đơn vé
 -- KỲ VỌNG: Bị từ chối vì còn điểm CGV Points
--- CALL sp_delete_user('11111111-1111-1111-1111-111111111101');
+-- CALL sp_delete_user('d3898472-1438-4ab2-abb4-3e18d2e50c43');
 
 
 -- =============================================================================
@@ -58,17 +58,17 @@ CALL sp_update_user(
 -- Case 2.1: Test Trigger 2.2.1 (Kiểm tra vi phạm số dư điểm khi đổi)
 -- KỲ VỌNG: Lỗi "Hội viên [CGV-MB-001] hiện chỉ có 120 điểm, không đủ để đổi 500 điểm!"
 -- INSERT INTO "point_transaction" ("membership_id", "type", "points", "balance_after")
--- VALUES ('22222222-2222-2222-2222-222222222201', 'redeem', 500, 0);
+-- VALUES ('e160df42-0761-43ec-b95f-5aa88c4fa33d', 'redeem', 500, 0);
 
 -- Case 2.2: Test Trigger 2.2.2 (Tự động cập nhật thuộc tính dẫn xuất & thăng hạng VIP)
 -- Cộng 900 điểm -> Tổng tích lũy thành 120 + 900 = 1020 (Đạt mốc >= 1000 để lên hạng VIP)
-INSERT INTO "point_transaction" ("id", "membership_id", "type", "points", "balance_after", "created_at")
-VALUES (uuid_generate_v4(), '22222222-2222-2222-2222-222222222201', 'earn', 900, 0, now());
+INSERT INTO "point_transaction" ("membership_id", "type", "points", "balance_after", "created_at")
+VALUES ('e160df42-0761-43ec-b95f-5aa88c4fa33d', 'earn', 900, 0, now());
 
 -- Kiểm tra lại bảng membership xem tier đã tự động chuyển sang 'vip' chưa:
 SELECT member_code, cgv_points, total_points_earned, tier 
 FROM "membership" 
-WHERE id = '22222222-2222-2222-2222-222222222201';
+WHERE id = 'e160df42-0761-43ec-b95f-5aa88c4fa33d';
 
 
 -- =============================================================================
