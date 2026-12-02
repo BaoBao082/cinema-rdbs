@@ -1,14 +1,13 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
+  IsArray,
   IsBoolean,
   IsIn,
   IsInt,
   IsNumber,
   IsOptional,
   IsString,
-  Max,
-  Min,
 } from 'class-validator';
 
 const toOptionalBoolean = ({ value }: { value: unknown }) => {
@@ -18,31 +17,48 @@ const toOptionalBoolean = ({ value }: { value: unknown }) => {
   return value;
 };
 
-// Mục 2.1.1: DTO cho sp_insert_cinema
+// Mục 2.1.1: DTO cho sp_insert_cinema (13 input + 1 INOUT UUID)
 export class CreateCinemaProcedureDto {
   @ApiProperty({ example: 'CGV Lý Thường Kiệt' })
   @IsString()
   name: string;
 
-  @ApiProperty({ example: '268' })
-  @IsString()
-  house_number: string;
-
-  @ApiProperty({ example: 'Lý Thường Kiệt' })
-  @IsString()
-  street: string;
-
-  @ApiProperty({ example: 'Phường Diên Hồng' })
-  @IsString()
-  district: string;
-
-  @ApiProperty({ example: 'TP.HCM' })
-  @IsString()
-  city: string;
-
   @ApiProperty({ example: '19001530' })
   @IsString()
   phone: string;
+
+  @ApiProperty({ example: '268 Lý Thường Kiệt, Phường Diên Hồng, TP.HCM' })
+  @IsString()
+  address: string;
+
+  @ApiPropertyOptional({ example: 'Phường Diên Hồng' })
+  @IsOptional()
+  @IsString()
+  ward?: string;
+
+  @ApiPropertyOptional({ example: 'TP.HCM' })
+  @IsOptional()
+  @IsString()
+  city?: string;
+
+  @ApiPropertyOptional({ example: '02838647256' })
+  @IsOptional()
+  @IsString()
+  fax?: string;
+
+  @ApiPropertyOptional({ example: '19006017' })
+  @IsOptional()
+  @IsString()
+  hotline?: string;
+
+  @ApiPropertyOptional({
+    type: [String],
+    example: ['https://cdn.cgv.vn/cinemas/ly-thuong-kiet.jpg'],
+  })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  image_urls?: string[];
 
   @ApiPropertyOptional({ example: 'Cụm rạp tiêu chuẩn quốc tế' })
   @IsOptional()
@@ -53,28 +69,24 @@ export class CreateCinemaProcedureDto {
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
-  @Min(-90)
-  @Max(90)
   lat?: number;
 
   @ApiPropertyOptional({ example: 106.6579 })
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
-  @Min(-180)
-  @Max(180)
   long?: number;
+
+  @ApiPropertyOptional({ example: 'https://maps.google.com/?q=10.7721,106.6579' })
+  @IsOptional()
+  @IsString()
+  link_ggmap?: string;
 
   @ApiPropertyOptional({ example: true, default: true })
   @IsOptional()
   @Transform(toOptionalBoolean)
   @IsBoolean()
   is_active?: boolean;
-
-  @ApiPropertyOptional({ example: 'https://maps.google.com/?q=10.7721,106.6579' })
-  @IsOptional()
-  @IsString()
-  link_ggmap?: string;
 }
 
 // Mục 2.1.2: DTO cho sp_update_cinema (Partial Update)
@@ -84,20 +96,20 @@ export class UpdateCinemaProcedureDto {
   @IsString()
   name?: string;
 
-  @ApiPropertyOptional({ example: '268' })
+  @ApiPropertyOptional({ example: '02838647256' })
   @IsOptional()
   @IsString()
-  house_number?: string;
+  phone?: string;
 
-  @ApiPropertyOptional({ example: 'Lý Thường Kiệt' })
+  @ApiPropertyOptional({ example: '268 Lý Thường Kiệt, Phường Diên Hồng, TP.HCM' })
   @IsOptional()
   @IsString()
-  street?: string;
+  address?: string;
 
   @ApiPropertyOptional({ example: 'Phường Diên Hồng' })
   @IsOptional()
   @IsString()
-  district?: string;
+  ward?: string;
 
   @ApiPropertyOptional({ example: 'TP.HCM' })
   @IsOptional()
@@ -107,7 +119,21 @@ export class UpdateCinemaProcedureDto {
   @ApiPropertyOptional({ example: '02838647256' })
   @IsOptional()
   @IsString()
-  phone?: string;
+  fax?: string;
+
+  @ApiPropertyOptional({ example: '19006017' })
+  @IsOptional()
+  @IsString()
+  hotline?: string;
+
+  @ApiPropertyOptional({
+    type: [String],
+    example: ['https://cdn.cgv.vn/cinemas/ly-thuong-kiet-new.jpg'],
+  })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  image_urls?: string[];
 
   @ApiPropertyOptional({ example: 'Đã cập nhật mô tả cụm rạp' })
   @IsOptional()
@@ -118,28 +144,24 @@ export class UpdateCinemaProcedureDto {
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
-  @Min(-90)
-  @Max(90)
   lat?: number;
 
   @ApiPropertyOptional({ example: 106.6579 })
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
-  @Min(-180)
-  @Max(180)
   long?: number;
+
+  @ApiPropertyOptional({ example: 'https://maps.google.com/?q=10.7721,106.6579' })
+  @IsOptional()
+  @IsString()
+  link_ggmap?: string;
 
   @ApiPropertyOptional({ example: false })
   @IsOptional()
   @Transform(toOptionalBoolean)
   @IsBoolean()
   is_active?: boolean;
-
-  @ApiPropertyOptional({ example: 'https://maps.google.com/?q=10.7721,106.6579' })
-  @IsOptional()
-  @IsString()
-  link_ggmap?: string;
 }
 
 // Mục 2.1.3: Query cho sp_delete_cinema
@@ -165,17 +187,16 @@ export class SearchCinemaRoomsQueryDto {
   @ApiPropertyOptional({ example: 'Phường Thạnh Mỹ Tây' })
   @IsOptional()
   @IsString()
-  district?: string;
+  ward?: string;
 
-  @ApiPropertyOptional({ enum: ['standard', 'imax', '4dx'], example: 'imax' })
+  @ApiPropertyOptional({
+    description: 'Đúng 3 loại phòng theo EERD: standard, imax, 4dx',
+    enum: ['standard', 'imax', '4dx'],
+    example: 'imax',
+  })
   @IsOptional()
   @IsString()
   room_type?: string;
-
-  @ApiPropertyOptional({ enum: ['active', 'maintenance', 'inactive'], example: 'active' })
-  @IsOptional()
-  @IsString()
-  status?: string;
 
   @ApiPropertyOptional({ example: true })
   @IsOptional()
@@ -183,17 +204,17 @@ export class SearchCinemaRoomsQueryDto {
   @IsBoolean()
   is_active?: boolean;
 
-  @ApiPropertyOptional({ example: 'Thạnh Mỹ Tây' })
+  @ApiPropertyOptional({ example: 'Landmark' })
   @IsOptional()
   @IsString()
   search?: string;
 
   @ApiPropertyOptional({
-    enum: ['cinema_name', 'room_no', 'total_seats'],
+    enum: ['cinema_name', 'room_name', 'total_seats'],
     default: 'cinema_name',
   })
   @IsOptional()
-  @IsIn(['cinema_name', 'room_no', 'total_seats'])
+  @IsIn(['cinema_name', 'room_name', 'total_seats'])
   sort_by?: string;
 
   @ApiPropertyOptional({ enum: ['ASC', 'DESC'], default: 'ASC' })
@@ -209,7 +230,10 @@ export class ReportCinemaCapacityQueryDto {
   @IsString()
   city?: string;
 
-  @ApiPropertyOptional({ enum: ['standard', 'imax', '4dx'] })
+  @ApiPropertyOptional({
+    description: 'Đúng 3 loại phòng theo EERD: standard, imax, 4dx',
+    enum: ['standard', 'imax', '4dx'],
+  })
   @IsOptional()
   @IsString()
   room_type?: string;

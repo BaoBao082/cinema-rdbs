@@ -4,7 +4,6 @@ import {
   Delete,
   Get,
   Param,
-  ParseIntPipe,
   ParseUUIDPipe,
   Patch,
   Post,
@@ -20,46 +19,29 @@ import {
   SearchCinemaRoomsQueryDto,
   UpdateCinemaProcedureDto,
 } from './dto/cinema-procedure.dto';
-// Nếu AppModule bật JWT Guard toàn cục, bỏ comment dòng dưới và gắn @Public() theo chuẩn nhóm:
-// import { Public } from '../auth/decorators/public.decorator';
 
-@ApiTags('Cinema (Module 2 - Stored Procedures & Functions)')
+@ApiTags('Cinema (Module 2 - Procedures & Functions)')
 @Controller('cinema')
 export class CinemaController {
   constructor(private readonly cinemaService: CinemaService) {}
 
   @Get()
-  @ApiOperation({ summary: 'Lấy danh sách cụm rạp đang hoạt động (Raw SQL)' })
+  @ApiOperation({ summary: 'Lấy danh sách cụm rạp đang hoạt động' })
   findAll() {
     return this.cinemaService.findAll();
   }
 
-  // --- MỤC 2.3: QUERY STORED PROCEDURES (REFCURSOR) ---
-  // (Đặt trước các route có :id để tránh xung đột routing)
-
-  @Get('rooms/search')
-  @ApiOperation({ summary: '[Mục 2.3.1] Tra cứu danh sách phòng chiếu theo cụm rạp (sp_search_cinema_rooms)' })
-  searchCinemaRooms(@Query() query: SearchCinemaRoomsQueryDto) {
-    return this.cinemaService.searchCinemaRooms(query);
-  }
-
-  @Get('reports/capacity')
-  @ApiOperation({ summary: '[Mục 2.3.2] Báo cáo quy mô & phụ thu ghế theo cụm rạp (sp_report_cinema_capacity)' })
-  reportCinemaCapacity(@Query() query: ReportCinemaCapacityQueryDto) {
-    return this.cinemaService.reportCinemaCapacity(query);
-  }
-
   // --- MỤC 2.1: CRUD STORED PROCEDURES ---
 
-  @Post()
-  @ApiOperation({ summary: '[Mục 2.1.1] Thêm mới cụm rạp qua Stored Procedure (sp_insert_cinema)' })
+  @Post('procedure/create')
+  @ApiOperation({ summary: '[Mục 2.1.1] Thêm mới cụm rạp (sp_insert_cinema)' })
   insertCinema(@Body() dto: CreateCinemaProcedureDto) {
     return this.cinemaService.insertCinema(dto);
   }
 
-  @Patch(':id')
+  @Patch('procedure/:id')
   @ApiParam({ name: 'id', description: 'UUID cụm rạp' })
-  @ApiOperation({ summary: '[Mục 2.1.2] Cập nhật cụm rạp qua Stored Procedure (sp_update_cinema)' })
+  @ApiOperation({ summary: '[Mục 2.1.2] Cập nhật cụm rạp (sp_update_cinema)' })
   updateCinema(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateCinemaProcedureDto,
@@ -67,9 +49,9 @@ export class CinemaController {
     return this.cinemaService.updateCinema(id, dto);
   }
 
-  @Delete(':id')
+  @Delete('procedure/:id')
   @ApiParam({ name: 'id', description: 'UUID cụm rạp' })
-  @ApiOperation({ summary: '[Mục 2.1.3] Xóa cụm rạp qua Stored Procedure (sp_delete_cinema)' })
+  @ApiOperation({ summary: '[Mục 2.1.3] Xóa cụm rạp (sp_delete_cinema)' })
   deleteCinema(
     @Param('id', ParseUUIDPipe) id: string,
     @Query() query: DeleteCinemaQueryDto,
@@ -77,24 +59,36 @@ export class CinemaController {
     return this.cinemaService.deleteCinema(id, query.hard_delete ?? true);
   }
 
-  // --- MỤC 2.4: FUNCTIONS (CURSOR + LOOP + IF) ---
+  // --- MỤC 2.3: QUERY STORED PROCEDURES (REFCURSOR) ---
 
-  @Get(':id/tier')
-  @ApiParam({ name: 'id', description: 'UUID cụm rạp' })
-  @ApiOperation({ summary: '[Mục 2.4.2] Phân hạng cụm rạp qua Function (fn_classify_cinema_tier)' })
-  classifyCinemaTier(@Param('id', ParseUUIDPipe) id: string) {
-    return this.cinemaService.classifyCinemaTier(id);
+  @Get('procedure/search-rooms')
+  @ApiOperation({ summary: '[Mục 2.3.1] Tra cứu danh sách phòng chiếu theo cụm rạp (sp_search_cinema_rooms)' })
+  searchCinemaRooms(@Query() query: SearchCinemaRoomsQueryDto) {
+    return this.cinemaService.searchCinemaRooms(query);
   }
 
-  @Get(':cinemaId/rooms/:roomNo/max-revenue')
-  @ApiParam({ name: 'cinemaId', description: 'UUID cụm rạp' })
-  @ApiParam({ name: 'roomNo', description: 'Số thứ tự phòng chiếu (room_no)' })
+  @Get('procedure/capacity-report')
+  @ApiOperation({ summary: '[Mục 2.3.2] Báo cáo quy mô & phụ thu ghế theo cụm rạp (sp_report_cinema_capacity)' })
+  reportCinemaCapacity(@Query() query: ReportCinemaCapacityQueryDto) {
+    return this.cinemaService.reportCinemaCapacity(query);
+  }
+
+  // --- MỤC 2.4: FUNCTIONS (CURSOR + LOOP + IF) ---
+
+  @Get('function/rooms/:roomId/max-revenue')
+  @ApiParam({ name: 'roomId', description: 'UUID phòng chiếu (room.id)' })
   @ApiOperation({ summary: '[Mục 2.4.1] Tính doanh thu tối đa 1 phòng chiếu (fn_calc_room_max_revenue)' })
   calcRoomMaxRevenue(
-    @Param('cinemaId', ParseUUIDPipe) cinemaId: string,
-    @Param('roomNo', ParseIntPipe) roomNo: number,
+    @Param('roomId', ParseUUIDPipe) roomId: string,
     @Query() query: CalcRoomMaxRevenueQueryDto,
   ) {
-    return this.cinemaService.calcRoomMaxRevenue(cinemaId, roomNo, query.base_price);
+    return this.cinemaService.calcRoomMaxRevenue(roomId, query.base_price);
+  }
+
+  @Get('function/:id/tier')
+  @ApiParam({ name: 'id', description: 'UUID cụm rạp' })
+  @ApiOperation({ summary: '[Mục 2.4.2] Phân hạng cụm rạp (fn_classify_cinema_tier)' })
+  classifyCinemaTier(@Param('id', ParseUUIDPipe) id: string) {
+    return this.cinemaService.classifyCinemaTier(id);
   }
 }
