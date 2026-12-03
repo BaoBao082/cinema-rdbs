@@ -49,11 +49,12 @@ Module `sql/booking/` được tổ chức bài bản (`01_`–`06_` + `run_all.
 
 ### Mục 2.2.1 — Business Constraint Trigger (`04_booking_module_triggers.sql`: `TRG_prevent_seat_double_booking`)
 - **Đạt:** Chống đặt trùng ghế theo suất chiếu, khóa dòng ghế, kiểm tra `seat.room_id = showtime.room_id` và sức chứa phòng (không thể viết bằng `CHECK`).
-- **Lỗi logic cần sửa:**
+- **Lỗi logic & Thiếu sót cần sửa:**
   1. **[Nghiêm trọng] Thiếu trigger trên `public.booking`:** `TRG_prevent_seat_double_booking` chỉ gắn trên `booking_detail` (dòng 132–136). Nếu cập nhật trực tiếp `public.booking` (`status` từ `expired`/`cancelled` về `confirmed`, gia hạn `expired_at`, đổi `showtime_id`, hoặc khôi phục `deleted_at = NULL`), trigger không chạy và có thể gây trùng ghế.
   2. **[Nghiêm trọng] Tranh chấp khóa giữa các suất chiếu khác nhau (`FOR UPDATE NOWAIT`, dòng 62–71):** Khóa trực tiếp dòng `public.seat` dùng chung cho mọi suất chiếu, nên 2 khách đặt cùng ghế ở **2 suất chiếu khác nhau** (vd: 14:00 và 20:00) cùng lúc vẫn bị lỗi khóa ghế.
   3. **Cho phép thêm ghế vào đơn `pending` đã hết hạn (`expired_at <= now()`):** Dòng 56 chỉ kiểm tra `status IN ('cancelled', 'expired', 'refunded')`.
   4. **Thiếu `AND st.deleted_at IS NULL`** ở dòng 49 khi join `showtime`.
+  5. **[Ràng buộc ngữ nghĩa cần bổ sung] Không cho chọn ghế cách nhau / để trống 1 ghế lẻ (Single-Seat Gap):** Trong cùng một hàng ghế (`row`) của cùng suất chiếu, không cho phép đặt ghế để lại đúng 1 ghế trống kẹp giữa 2 ghế đã đặt (hoặc kẹp giữa ghế vừa đặt và mép/lối đi của hàng). *Lưu ý triển khai:* Nếu khách đặt nhiều ghế trong cùng 1 đơn (vd: chọn `A1`, `A2`, `A3`), nên kiểm tra ở mức cả đơn (`sp_insert_booking` nhận danh sách ghế) hoặc dùng `CONSTRAINT TRIGGER ... DEFERRABLE INITIALLY DEFERRED` khi commit giao dịch để không bị chặn nhầm nếu insert từng dòng `booking_detail`.
 
 ### Mục 2.2.2 — Derived Attribute Trigger (`04_booking_module_triggers.sql`: `fn_recalculate_booking_totals`)
 - **Đạt:** Tính đúng thứ tự `B1 (ticket_total) + B2 (combo_total)` trước khi tính `A (final_amount, points_earned)`. Đã xử lý tính lại cả `OLD.booking_id` và `NEW.booking_id` khi `UPDATE` FK.
@@ -83,7 +84,9 @@ Module `sql/booking/` được tổ chức bài bản (`01_`–`06_` + `run_all.
 
 ## Danh sách việc cần sửa ưu tiên
 1. **[Cao]** Sửa bẫy `SELECT INTO` -> `NULL` trong `sp_update_booking` (dùng `IF NOT FOUND THEN v_user_points := 0; END IF;` và kiểm tra `is_active`), đồng thời bổ sung kiểm tra `usage_limit`/`per_user_limit`, chặn `pending -> refunded`, kiểm tra `expired_at`.
-2. **[Cao]** Đổi `INNER JOIN public.booking` thành `LEFT JOIN` (kèm điều kiện lọc trong `ON`) ở `sp_report_showtime_revenue`.
-3. **[Cao]** Sửa `IF v_promo_code IS NULL` thành `IF NOT FOUND` trong `fn_audit_promotion_discount_impact`, và đối soát chính xác số tiền hoàn ở `fn_reconcile_daily_booking_payments`.
-4. **[Cao]** Gắn thêm trigger kiểm tra double-booking khi `UPDATE` trên `public.booking` (`status`, `expired_at`, `showtime_id`, `deleted_at`) và thêm `FOR UPDATE` khi lock `booking` trong `fn_recalculate_booking_totals`.
-5. **[Trung bình]** Đồng bộ cấu trúc bảng/khóa ngoại với `RDBS-CGV-Main-mapping.drawio.xml` nếu tích hợp toàn hệ thống theo Drawio.
+2. **[Cao]** Bổ sung **ràng buộc ngữ nghĩa không chọn ghế cách nhau / để trống 1 ghế lẻ** trong cùng hàng (`row`) của cùng suất chiếu (ưu tiên `CONSTRAINT TRIGGER ... DEFERRABLE INITIALLY DEFERRED` hoặc kiểm tra theo danh sách ghế cả đơn).
+3. **[Cao]** Khép kín luồng đặt vé: hỗ trợ gắn ghế (`booking_detail`), combo (`booking_combo`), kiểm tra `payment` thành công khi confirm, cập nhật `promotion.used_count` và ghi `point_transaction` (`redeem`/`earn`).
+4. **[Cao]** Đổi `INNER JOIN public.booking` thành `LEFT JOIN` (kèm điều kiện lọc trong `ON`) ở `sp_report_showtime_revenue`.
+5. **[Cao]** Sửa `IF v_promo_code IS NULL` thành `IF NOT FOUND` trong `fn_audit_promotion_discount_impact`, và đối soát chính xác số tiền hoàn ở `fn_reconcile_daily_booking_payments`.
+6. **[Cao]** Gắn thêm trigger kiểm tra double-booking khi `UPDATE` trên `public.booking` (`status`, `expired_at`, `showtime_id`, `deleted_at`) và thêm `FOR UPDATE` khi lock `booking` trong `fn_recalculate_booking_totals`.
+7. **[Trung bình]** Đồng bộ cấu trúc bảng/khóa ngoại với `RDBS-CGV-Main-mapping.drawio.xml` nếu tích hợp toàn hệ thống theo Drawio.
