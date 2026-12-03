@@ -1,577 +1,384 @@
 -- =============================================================================
 -- BÀI TẬP LỚN 2 - HỆ CƠ SỞ DỮ LIỆU (HK261)
--- MODULE 5: BOOKING, COMBO & PAYMENT (THÀNH VIÊN 5)
+-- MODULE 5 (PHÂN HỆ 4): BOOKING, COMBO & PAYMENT (THÀNH VIÊN 5)
 -- FILE: 02_booking_module_sample_data.sql
--- YÊU CẦU: Mục 1.2 - Dữ liệu mẫu thực tế, có ý nghĩa (>= 5 dòng/bảng cho 6 bảng)
--- Dữ liệu thực tế Việt Nam: BHD Star Cineplex Lê Văn Việt, Beta Cinemas Ung Văn Khiêm,
--- CGV Vincom Center Thủ Đức, Nguyễn Văn Hải, Trần Thị Minh Anh, Lê Hoàng Quốc Bảo...
+-- YÊU CẦU: Mục 1.2 - Dữ liệu mẫu có ý nghĩa (>= 5 dòng/bảng cho CẢ 12 BẢNG)
+-- Điều kiện: Đã nạp bảng & dữ liệu mẫu của Module 1 (users), Module 3 (cinema,
+--            room, seat) và Module 4 (showtime theo EERD).
 -- =============================================================================
 
 SET client_encoding = 'UTF8';
 
 BEGIN;
 
--- Bật cờ seeding nội bộ trong transaction để có thể reset dữ liệu mẫu khi chạy lại script
+-- Bật cờ seeding nội bộ trong transaction để nạp dữ liệu lịch sử nhất quán
 SET LOCAL app.seeding_mode = 'on';
 
 -- =============================================================================
--- A. CHUẨN HÓA DỮ LIỆU THAM CHIẾU KHÓA NGOẠI (RẠP, NGƯỜI DÙNG, SUẤT CHIẾU THỰC TẾ)
--- (Giữ nguyên UUID của cgv-hcmut-plain.sql để đảm bảo toàn vẹn khóa ngoại)
+-- 1. NẠP DỮ LIỆU BẢNG COMBO (6 DÒNG >= 5 DÒNG)
 -- =============================================================================
-
--- 1. Cập nhật tên rạp thực tế tại TP.HCM (nếu tồn tại từ dump)
-UPDATE public.cinema
-SET name = 'BHD Star Cineplex Lê Văn Việt',
-    phone = '1900 2099',
-    address = 'Tầng 4, Vincom Plaza Lê Văn Việt, 50 Lê Văn Việt',
-    ward = 'Hiệp Phú',
-    city = 'TP. Thủ Đức, TP.HCM',
-    updated_at = now()
-WHERE id = '17a8d0a2-ef0d-452d-a858-2a2f523fd866';
-
-UPDATE public.cinema
-SET name = 'Beta Cinemas Ung Văn Khiêm',
-    phone = '028 3899 9988',
-    address = '26 Ung Văn Khiêm, Phường 25',
-    ward = 'Phường 25',
-    city = 'Bình Thạnh, TP.HCM',
-    updated_at = now()
-WHERE id = '371c93f9-33de-426e-a788-d072ff7a85b2';
-
-UPDATE public.cinema
-SET name = 'CGV Vincom Center Thủ Đức',
-    phone = '1900 6017',
-    address = '216 Võ Văn Ngân, Bình Thọ',
-    ward = 'Bình Thọ',
-    city = 'TP. Thủ Đức, TP.HCM',
-    updated_at = now()
-WHERE id = 'e6405a51-efc7-424f-9b44-52a85dd72c8a';
-
--- 2. Cập nhật tên thật & ngày sinh cho người dùng từ dump + bổ sung 2 khách hàng mẫu
-UPDATE public.users
-SET name = 'Nguyễn Văn Hải',
-    email = 'nguyenvanhai@gmail.com',
-    phone = '0908123456',
-    dob = '2000-05-15',
-    province = 'TP.HCM',
-    updated_at = now()
-WHERE id = 'bb656c14-68e8-4803-a80e-b2ac4e8804a9';
-
-UPDATE public.users
-SET name = 'Trần Thị Minh Anh',
-    email = 'minhanh.tran@gmail.com',
-    phone = '0912456789',
-    dob = '1999-09-20',
-    province = 'TP.HCM',
-    updated_at = now()
-WHERE id = '93852855-f0a3-4a81-a1b1-d3af94e8e74f';
-
-UPDATE public.users
-SET name = 'Lê Hoàng Quốc Bảo',
-    email = 'quocbao.le@gmail.com',
-    phone = '0938765432',
-    dob = '1997-11-08',
-    province = 'Hà Nội',
-    updated_at = now()
-WHERE id = '6d6512bc-4edf-4e58-84de-1875da7e66fa';
-
-INSERT INTO public.users (
-    id, created_at, updated_at, name, code, email, phone, dob, province, password, salt, is_active, role
-) VALUES
-(
-    '11111111-1111-4111-a111-111111111104',
-    now(), now(),
-    'Phạm Ngọc Thảo Vy', 'CGV000004', 'thaovy.pham@gmail.com', '0977234567',
-    '2002-03-10', 'TP.HCM', '$2b$10$mockhashvalue1234567890', 'random_salt_value', true, 'customer'
-),
-(
-    '11111111-1111-4111-a111-111111111105',
-    now(), now(),
-    'Đỗ Quang Huy', 'CGV000005', 'quanghuy.do@gmail.com', '0989345678',
-    '2012-08-22', 'TP.HCM', '$2b$10$mockhashvalue1234567890', 'random_salt_value', true, 'customer'
-)
-ON CONFLICT (id) DO NOTHING;
-
-INSERT INTO public.membership (
-    id, created_at, updated_at, user_id, member_code, tier, cgv_points, total_points_earned, is_active
-) VALUES
-(
-    '6ca8dcc2-a155-43fc-a6b4-40e037080aaf',
-    now(), now(), 'bb656c14-68e8-4803-a80e-b2ac4e8804a9', 'MBR000001', 'standard', 500, 500, true
-),
-(
-    '4734649a-8f96-4f39-8199-934b1f125562',
-    now(), now(), '93852855-f0a3-4a81-a1b1-d3af94e8e74f', 'MBR000002', 'vip', 6200, 6200, true
-),
-(
-    '6e5483f3-c89d-453f-9ad1-c1d12dcaba7f',
-    now(), now(), '6d6512bc-4edf-4e58-84de-1875da7e66fa', 'MBR000003', 'vvip', 25000, 25000, true
-),
-(
-    '22222222-2222-4222-a222-222222222204',
-    now(), now(), '11111111-1111-4111-a111-111111111104', 'MBR000004', 'vip', 1200, 1200, true
-),
-(
-    '22222222-2222-4222-a222-222222222205',
-    now(), now(), '11111111-1111-4111-a111-111111111105', 'MBR000005', 'standard', 150, 150, true
-)
-ON CONFLICT (user_id) DO NOTHING;
-
--- 3. Chuẩn hóa suất chiếu thực tế (gồm suất đã chiếu để thống kê doanh thu & suất sắp chiếu ở tương lai)
-UPDATE public.showtime
-SET start_time = '2026-11-02 14:00:00+07', end_time = '2026-11-02 17:01:00+07', status = 'ended'
-WHERE id = '40dce532-a6b9-455f-83d3-987cefe55d9a';
-
-UPDATE public.showtime
-SET start_time = '2026-11-02 15:30:00+07', end_time = '2026-11-02 18:31:00+07', status = 'ended'
-WHERE id = 'dfc5161c-d539-418d-a4e6-0229adce3c2d';
-
-UPDATE public.showtime
-SET start_time = '2026-11-02 17:30:00+07', end_time = '2026-11-02 19:42:00+07', status = 'ended'
-WHERE id = 'dbc92dbe-d49f-4d04-8e2e-41810f620082';
-
-UPDATE public.showtime
-SET start_time = '2026-11-05 18:00:00+07', end_time = '2026-11-05 20:12:00+07', status = 'ended'
-WHERE id = '03a83c91-fc4e-4211-b989-4f363ebc884a';
-
--- 2 suất chiếu sắp mở bán trong tương lai (dùng cho luồng đặt vé mới & kiểm thử)
-UPDATE public.showtime
-SET start_time = now() + INTERVAL '5 days',
-    end_time   = now() + INTERVAL '5 days 2 hours',
-    status     = 'open',
-    is_active  = true
-WHERE id = '90359f2d-ff72-4a20-9118-c2601fa82aad';
-
-UPDATE public.showtime
-SET start_time = now() + INTERVAL '6 days',
-    end_time   = now() + INTERVAL '6 days 2 hours',
-    status     = 'open',
-    is_active  = true
-WHERE id = '0c3a2ed9-8f09-4440-a79b-1c647f2065b1';
-
--- Bổ sung 1 suất chiếu tương lai tại rạp Beta Cinemas Ung Văn Khiêm (Phim C16 Lật Mặt 7)
-INSERT INTO public.showtime (
-    id, created_at, updated_at, movie_id, room_id, start_time, end_time,
-    language, subtitle_type, status, base_price, is_active
-) VALUES (
-    '55555555-5555-4555-a555-555555555501',
-    now(), now(),
-    'ebe7b411-f522-4e53-8c3a-4ecde0d118c4',
-    'd973456e-35d3-4054-a5ba-79c2cdcb25c6',
-    now() + INTERVAL '7 days',
-    now() + INTERVAL '7 days 2 hours 12 minutes',
-    'vi', 'subtitled', 'open', 95000.00, true
-)
+INSERT INTO public.combo (id, name, description, unit_price, image_url, status) VALUES
+('51111111-1111-4111-8111-111111111101', 'My Combo (Bắp + Nước)',        '1 Bắp Ngọt Lớn 44oz + 1 Pepsi 32oz',                 89000.00,  'https://cdn.cgv.vn/combos/my-combo.jpg',      'active'),
+('51111111-1111-4111-8111-111111111102', 'CGV Couple Combo',              '1 Bắp Phô Mai/Caramel Lớn + 2 Pepsi 32oz',            119000.00, 'https://cdn.cgv.vn/combos/couple-combo.jpg',  'active'),
+('51111111-1111-4111-8111-111111111103', 'Family Feast Combo',            '2 Bắp Mix (Caramel + Phô Mai) + 4 Nước 32oz',         199000.00, 'https://cdn.cgv.vn/combos/family-combo.jpg',  'active'),
+('51111111-1111-4111-8111-111111111104', 'Bắp Caramel Lớn',               '1 Bắp rang bơ vị Caramel size L',                     65000.00,  'https://cdn.cgv.vn/combos/caramel-large.jpg', 'active'),
+('51111111-1111-4111-8111-111111111105', 'Nước Ép Dâu Tằm Tươi',          '1 Ly nước ép dâu tằm đá xay 22oz',                    45000.00,  'https://cdn.cgv.vn/combos/mulberry-juice.jpg','active'),
+('51111111-1111-4111-8111-111111111106', 'Combo Halloween Giới Hạn',      '1 Xô Bắp Phiên Bản Bí Ngô + 2 Nước (Ngưng bán)',      149000.00, 'https://cdn.cgv.vn/combos/halloween.jpg',     'inactive')
 ON CONFLICT (id) DO UPDATE SET
-    start_time = EXCLUDED.start_time,
-    end_time   = EXCLUDED.end_time,
-    status     = 'open',
-    is_active  = true;
-
-
--- =============================================================================
--- B. DỌN SẠCH DỮ LIỆU MẪU CŨ CỦA PHÂN HỆ THÀNH VIÊN 5 TRƯỚC KHI NẠP LẠI
--- =============================================================================
-DELETE FROM public.payment WHERE id IN (
-    '0a29e492-2b63-4a0d-a149-13aa79b64454',
-    '80b0db4e-139c-487c-bf75-77eaf5e1191c',
-    'c9dceffc-2e02-4b1d-b9c8-7168c91fb707',
-    'e1111111-1111-4111-a111-111111111111',
-    'e2222222-2222-4222-a222-222222222222',
-    'e3333333-3333-4333-a333-333333333333'
-) OR booking_id IN (SELECT id FROM public.booking WHERE booking_code ~ '^(DEMO_|CONFLICT_|TEST_)');
-
-DELETE FROM public.booking_combo WHERE id IN (
-    'b493511c-bbf5-4939-8f25-9f578c23fd3f',
-    '22cebe31-6cca-4c42-a830-72ce120eab78',
-    '89d719a3-f802-4089-a49c-15b6758da930',
-    'c1111111-1111-4111-a111-111111111111',
-    'c2222222-2222-4222-a222-222222222222'
-) OR booking_id IN (SELECT id FROM public.booking WHERE booking_code ~ '^(DEMO_|CONFLICT_|TEST_)');
-
-DELETE FROM public.booking_detail WHERE id IN (
-    'c2fba7e5-d996-4b97-ac74-bba36ea54647',
-    '3719de09-5c19-4717-b476-12cf6e81fbc7',
-    '7ecdccf1-dacd-464d-83fa-cd0af1db932a',
-    'c3c5983d-a496-49c9-9aeb-98fb20e908c6',
-    '618d4693-a8cb-486a-991c-8fac3612d00e',
-    '4c646a8d-d908-437f-a210-9d6fd66d653d',
-    'd1111111-1111-4111-a111-111111111111',
-    'd2222222-2222-4222-a222-222222222222',
-    'd3333333-3333-4333-a333-333333333333',
-    'd4444444-4444-4444-a444-444444444444',
-    'd5555555-5555-4555-a555-555555555555',
-    'd6666666-6666-4666-a666-666666666666'
-) OR booking_id IN (SELECT id FROM public.booking WHERE booking_code ~ '^(DEMO_|CONFLICT_|TEST_)');
-
-DELETE FROM public.booking WHERE id IN (
-    '8993f8f5-9255-471f-b9c5-d0daaf04fdf5',
-    'ecf3ddb2-70d3-4405-b138-e902f9a3353c',
-    '485403d8-6b5f-4719-9455-5fb87cb92f5c',
-    'b1111111-1111-4111-a111-111111111111',
-    'b2222222-2222-4222-a222-222222222222',
-    'b3333333-3333-4333-a333-333333333333',
-    'b4444444-4444-4444-a444-444444444444'
-) OR booking_code ~ '^(DEMO_|CONFLICT_|TEST_)';
-
-
--- =============================================================================
--- 1. NẠP DỮ LIỆU BẢNG COMBO (5 DÒNG THỰC TẾ >= 5 DÒNG)
--- =============================================================================
-INSERT INTO public.combo (
-    id, created_at, updated_at, name, description, category, size,
-    price, image_url, is_available, is_e_combo, display_order
-) VALUES
-(
-    'cb4fb778-334e-4afe-bdf5-981b8a7f69da',
-    '2026-10-01 08:00:00+07', '2026-10-01 08:00:00+07',
-    'My Combo (Bắp + Nước)', '1 Bắp Ngọt Lớn 44oz + 1 Pepsi 32oz', 'combo', 'M',
-    89000.00, 'https://example.com/my-combo.jpg', true, false, 1
-),
-(
-    'cc5ef555-dd69-4657-977f-db9b1c244a47',
-    '2026-10-01 08:00:00+07', '2026-10-01 08:00:00+07',
-    'CGV Couple Combo', '1 Bắp Phô Mai/Caramel Lớn + 2 Pepsi 32oz', 'combo', 'L',
-    119000.00, 'https://example.com/couple-combo.jpg', true, false, 2
-),
-(
-    '56698f25-90b9-43b2-b50b-c4fb132db349',
-    '2026-10-01 08:00:00+07', '2026-10-01 08:00:00+07',
-    'Family Feast Combo', '2 Bắp Mix (Caramel + Phô Mai) + 4 Nước 32oz', 'combo', 'XL',
-    199000.00, 'https://example.com/family-combo.jpg', true, false, 3
-),
-(
-    '012943a4-7c3f-456f-b0f5-446ec2dc71b3',
-    '2026-10-01 08:00:00+07', '2026-10-01 08:00:00+07',
-    'BHD Star Deluxe Combo', '1 Bắp Lớn + 2 Nước 32oz + 1 Khoai Tây Lắc Phô Mai', 'combo', 'L',
-    159000.00, 'https://example.com/deluxe-combo.jpg', true, true, 4
-),
-(
-    'cb555555-5555-4555-a555-555555555555',
-    '2026-10-01 08:00:00+07', '2026-10-01 08:00:00+07',
-    'Bắp Caramel Lớn', '1 Bắp rang bơ vị Caramel size L', 'popcorn', 'L',
-    65000.00, 'https://example.com/popcorn-caramel.jpg', true, true, 5
-)
-ON CONFLICT (id) DO UPDATE SET
-    name = EXCLUDED.name,
+    name        = EXCLUDED.name,
     description = EXCLUDED.description,
-    price = EXCLUDED.price,
-    is_available = EXCLUDED.is_available;
+    unit_price  = EXCLUDED.unit_price,
+    image_url   = EXCLUDED.image_url,
+    status      = EXCLUDED.status,
+    updated_at  = now(),
+    deleted_at  = NULL;
 
 
 -- =============================================================================
--- 2. NẠP DỮ LIỆU BẢNG PROMOTION (5 DÒNG >= 5 DÒNG)
+-- 2. NẠP DỮ LIỆU BẢNG PROMOTION (15 DÒNG) & 3 BẢNG CHUYÊN BIỆT HÓA (>= 5 DÒNG/BẢNG)
 -- =============================================================================
 INSERT INTO public.promotion (
-    id, created_at, updated_at, name, description, code, type, scope,
-    discount_value, max_discount_amount, min_order_amount,
-    start_date, end_date, usage_limit, used_count, per_user_limit, is_active
+    id, code, name, discount_type, min_order_value,
+    start_time, end_time, status, usage_limit, used_count, per_user_limit
 ) VALUES
-(
-    'a3d45699-819d-43ce-945f-3b5c9a06d076',
-    '2026-06-01 00:00:00+07', '2026-06-01 00:00:00+07',
-    'Ưu đãi Thành viên BHD & CGV 20%', 'Giảm 20% tối đa 100.000đ cho đơn từ 100.000đ', 'SUMMER2024',
-    'percentage', 'all', 20.00, 100000.00, 100000.00,
-    '2024-06-01 00:00:00+07', '2027-12-31 23:59:59+07', 1000, 151, 5, true
-),
-(
-    'b5e7c943-91b6-4f4a-9846-a92fef15a242',
-    '2026-01-01 00:00:00+07', '2026-01-01 00:00:00+07',
-    'Quà Thành Viên Mới 50K', 'Giảm trực tiếp 50.000đ cho đơn vé + combo từ 150.000đ', 'NEWUSER50K',
-    'fixed_amount', 'all', 50000.00, NULL, 150000.00,
-    '2026-01-01 00:00:00+07', '2027-12-31 23:59:59+07', 500, 12, 3, true
-),
-(
-    'a1111111-1111-4111-a111-111111111111',
-    '2026-10-01 00:00:00+07', '2026-10-01 00:00:00+07',
-    'Thứ 4 Vui Vẻ Beta Ung Văn Khiêm 15%', 'Giảm 15% tối đa 60.000đ cho vé xem phim từ 120.000đ', 'BETA15PCT',
-    'percentage', 'ticket_only', 15.00, 60000.00, 120000.00,
-    '2026-10-01 00:00:00+07', '2027-06-30 23:59:59+07', 2000, 45, 5, true
-),
-(
-    'a2222222-2222-4222-a222-222222222222',
-    '2026-10-15 00:00:00+07', '2026-10-15 00:00:00+07',
-    'Giảm 30K Combo Bắp Nước F&B', 'Giảm 30.000đ cho đơn hàng từ 180.000đ', 'COMBO30K',
-    'fixed_amount', 'combo_only', 30000.00, NULL, 180000.00,
-    '2026-10-15 00:00:00+07', '2027-12-31 23:59:59+07', 300, 8, 3, true
-),
-(
-    'a3333333-3333-4333-a333-333333333333',
-    '2025-01-01 00:00:00+07', '2025-01-01 00:00:00+07',
-    'Khuyến mãi Tết 2025 (Đã hết hạn)', 'Mã dùng để kiểm thử trường hợp hết hạn', 'TET2025EXP',
-    'fixed_amount', 'all', 40000.00, NULL, 100000.00,
-    '2025-01-01 00:00:00+07', '2025-02-15 23:59:59+07', 100, 100, 1, false
-)
+-- 5 khuyến mãi phần trăm (PERCENTAGE_PROMO)
+('52111111-1111-4111-8111-111111111101', 'SUMMER2026',  'Ưu đãi Thành viên Mùa Hè 20%',         'percentage',   100000.00, '2026-01-01 00:00:00+07', '2027-12-31 23:59:59+07', 'active',   1000, 2, 5),
+('52111111-1111-4111-8111-111111111102', 'WEEKEND15',   'Cuối Tuần Rộn Ràng Giảm 15%',          'percentage',   120000.00, '2026-01-01 00:00:00+07', '2027-12-31 23:59:59+07', 'active',    500, 1, 3),
+('52111111-1111-4111-8111-111111111103', 'VIP25PCT',    'Đặc Quyền Hội Viên VIP Giảm 25%',      'percentage',   200000.00, '2026-01-01 00:00:00+07', '2027-12-31 23:59:59+07', 'active',    300, 1, 2),
+('52111111-1111-4111-8111-111111111104', NULL,          'Tự động Giảm 10% Đơn Đầu Trong Ngày',  'percentage',    50000.00, '2026-01-01 00:00:00+07', '2027-12-31 23:59:59+07', 'active',    800, 0, 2),
+('52111111-1111-4111-8111-111111111105', 'TET2025EXP',  'Khuyến mãi Tết 2025 (Đã hết hạn)',     'percentage',   100000.00, '2025-01-01 00:00:00+07', '2025-02-15 23:59:59+07', 'expired',   100, 0, 1),
+-- 5 khuyến mãi giảm trực tiếp (FIXED_AMOUNT_PROMO)
+('52211111-1111-4111-8111-111111111101', 'NEWUSER50K',  'Quà Thành Viên Mới Giảm 50K',          'fixed_amount', 150000.00, '2026-01-01 00:00:00+07', '2027-12-31 23:59:59+07', 'active',    500, 1, 3),
+('52211111-1111-4111-8111-111111111102', 'MOMO30K',     'Thanh Toán MoMo Giảm Ngay 30K',        'fixed_amount', 120000.00, '2026-01-01 00:00:00+07', '2027-12-31 23:59:59+07', 'active',   1000, 1, 4),
+('52211111-1111-4111-8111-111111111103', 'ZALO25K',     'Ví ZaloPay Giảm 25K',                  'fixed_amount', 100000.00, '2026-01-01 00:00:00+07', '2027-12-31 23:59:59+07', 'active',    800, 0, 2),
+('52211111-1111-4111-8111-111111111104', 'MIDNIGHT40K', 'Suất Chiếu Khuya Giảm 40K',            'fixed_amount', 180000.00, '2026-01-01 00:00:00+07', '2027-12-31 23:59:59+07', 'active',    200, 0, 2),
+('52211111-1111-4111-8111-111111111105', 'PAUSE20K',    'Mã Bảo Trì Tạm Ngưng 20K',             'fixed_amount',  80000.00, '2026-01-01 00:00:00+07', '2027-12-31 23:59:59+07', 'inactive',  100, 0, 1),
+-- 5 khuyến mãi tặng combo (FREE_COMBO_PROMO)
+('52311111-1111-4111-8111-111111111101', 'FREESOLO1',   'Tặng 01 Bắp Caramel Cho Đơn >= 200K',  'free_combo',   200000.00, '2026-01-01 00:00:00+07', '2027-12-31 23:59:59+07', 'active',    400, 1, 2),
+('52311111-1111-4111-8111-111111111102', 'FREEPOP2',    'Tặng 02 My Combo Cho Đơn Nhóm 400K',   'free_combo',   400000.00, '2026-01-01 00:00:00+07', '2027-12-31 23:59:59+07', 'active',    200, 0, 1),
+('52311111-1111-4111-8111-111111111103', 'DRINKGIFT',   'Tặng 01 Nước Ép Dâu Tằm Cho Đơn 180K', 'free_combo',   180000.00, '2026-01-01 00:00:00+07', '2027-12-31 23:59:59+07', 'active',    300, 0, 2),
+('52311111-1111-4111-8111-111111111104', 'COUPLETREAT', 'Tặng 01 Couple Combo Cho Đơn IMAX',    'free_combo',   300000.00, '2026-01-01 00:00:00+07', '2027-12-31 23:59:59+07', 'active',    150, 0, 1),
+('52311111-1111-4111-8111-111111111105', 'FAMILYFREE2', 'Tặng 02 Bắp Caramel Cho Gia Đình',     'free_combo',   350000.00, '2026-01-01 00:00:00+07', '2027-12-31 23:59:59+07', 'active',    250, 0, 2)
 ON CONFLICT (id) DO UPDATE SET
-    name = EXCLUDED.name,
-    description = EXCLUDED.description,
-    code = EXCLUDED.code,
-    max_discount_amount = EXCLUDED.max_discount_amount,
-    min_order_amount = EXCLUDED.min_order_amount,
-    start_date = EXCLUDED.start_date,
-    end_date = EXCLUDED.end_date,
-    per_user_limit = EXCLUDED.per_user_limit,
-    is_active = EXCLUDED.is_active;
+    code            = EXCLUDED.code,
+    name            = EXCLUDED.name,
+    discount_type   = EXCLUDED.discount_type,
+    min_order_value = EXCLUDED.min_order_value,
+    start_time      = EXCLUDED.start_time,
+    end_time        = EXCLUDED.end_time,
+    status          = EXCLUDED.status,
+    usage_limit     = EXCLUDED.usage_limit,
+    used_count      = EXCLUDED.used_count,
+    per_user_limit  = EXCLUDED.per_user_limit,
+    updated_at      = now(),
+    deleted_at      = NULL;
+
+INSERT INTO public.percentage_promo (promotion_id, percentage, max_discount) VALUES
+('52111111-1111-4111-8111-111111111101', 20.00, 100000.00),
+('52111111-1111-4111-8111-111111111102', 15.00,  60000.00),
+('52111111-1111-4111-8111-111111111103', 25.00, 120000.00),
+('52111111-1111-4111-8111-111111111104', 10.00,  50000.00),
+('52111111-1111-4111-8111-111111111105', 30.00, 150000.00)
+ON CONFLICT (promotion_id) DO UPDATE SET
+    percentage   = EXCLUDED.percentage,
+    max_discount = EXCLUDED.max_discount;
+
+INSERT INTO public.fixed_amount_promo (promotion_id, fixed_discount) VALUES
+('52211111-1111-4111-8111-111111111101', 50000.00),
+('52211111-1111-4111-8111-111111111102', 30000.00),
+('52211111-1111-4111-8111-111111111103', 25000.00),
+('52211111-1111-4111-8111-111111111104', 40000.00),
+('52211111-1111-4111-8111-111111111105', 20000.00)
+ON CONFLICT (promotion_id) DO UPDATE SET
+    fixed_discount = EXCLUDED.fixed_discount;
+
+INSERT INTO public.free_combo_promo (promotion_id, free_quantity) VALUES
+('52311111-1111-4111-8111-111111111101', 1),
+('52311111-1111-4111-8111-111111111102', 2),
+('52311111-1111-4111-8111-111111111103', 1),
+('52311111-1111-4111-8111-111111111104', 1),
+('52311111-1111-4111-8111-111111111105', 2)
+ON CONFLICT (promotion_id) DO UPDATE SET
+    free_quantity = EXCLUDED.free_quantity;
 
 
 -- =============================================================================
--- 3. NẠP DỮ LIỆU BẢNG BOOKING (7 ĐƠN ĐẶT VÉ ĐỦ MỌI TRẠNG THÁI)
--- Công thức nhất quán với Trigger 2.2.2:
---   final_amount  = GREATEST(0, ticket_total + combo_total - discount_amount - points_used * 1000)
---   points_earned = FLOOR(final_amount * 0.05 / 1000)
+-- 3. NẠP DỮ LIỆU BẢNG PROMOTION_COMBO (6 DÒNG >= 5 DÒNG)
 -- =============================================================================
-INSERT INTO public.booking (
-    id, created_at, updated_at, booking_code, user_id, showtime_id,
-    ticket_total, combo_total, discount_amount, final_amount,
-    promotion_id, status, expired_at, confirmed_at, points_earned, points_used
-) VALUES
--- Đơn 1 (BHD Lê Văn Việt - Phòng 1): Nguyễn Văn Hải, 2 vé A01,A02 (180k) + My Combo (89k), SUMMER2024 (-53.8k) -> 215.2k
-(
-    '8993f8f5-9255-471f-b9c5-d0daaf04fdf5',
-    '2026-11-02 17:02:53.984+07', '2026-11-02 17:02:53.984+07',
-    'CGV2026000001',
-    'bb656c14-68e8-4803-a80e-b2ac4e8804a9', '40dce532-a6b9-455f-83d3-987cefe55d9a',
-    180000.00, 89000.00, 53800.00, 215200.00,
-    'a3d45699-819d-43ce-945f-3b5c9a06d076', 'confirmed',
-    NULL, '2026-11-02 17:02:53.984+07', 10, 0
-),
--- Đơn 2 (BHD Lê Văn Việt - Phòng 2): Trần Thị Minh Anh, 2 vé A03,A04 (180k) + Couple Combo (119k) -> 299k
-(
-    'ecf3ddb2-70d3-4405-b138-e902f9a3353c',
-    '2026-11-02 17:05:10.000+07', '2026-11-02 17:05:10.000+07',
-    'CGV2026000002',
-    '93852855-f0a3-4a81-a1b1-d3af94e8e74f', 'dfc5161c-d539-418d-a4e6-0229adce3c2d',
-    180000.00, 119000.00, 0.00, 299000.00,
-    NULL, 'confirmed',
-    NULL, '2026-11-02 17:05:10.000+07', 14, 0
-),
--- Đơn 3 (BHD Lê Văn Việt - Phòng 1): Lê Hoàng Quốc Bảo, 2 vé A05,A06 (180k) + Family Feast (199k) -> 379k
-(
-    '485403d8-6b5f-4719-9455-5fb87cb92f5c',
-    '2026-11-02 17:12:30.000+07', '2026-11-02 17:12:30.000+07',
-    'CGV2026000003',
-    '6d6512bc-4edf-4e58-84de-1875da7e66fa', 'dbc92dbe-d49f-4d04-8e2e-41810f620082',
-    180000.00, 199000.00, 0.00, 379000.00,
-    NULL, 'confirmed',
-    NULL, '2026-11-02 17:12:30.000+07', 18, 0
-),
--- Đơn 4 (BHD Lê Văn Việt - Phòng 2): Nguyễn Văn Hải, 2 vé VIP D01,D02 (220k) + Deluxe Combo (159k), NEWUSER50K (-50k) -> 329k
-(
-    'b1111111-1111-4111-a111-111111111111',
-    '2026-11-05 10:30:00+07', '2026-11-05 10:35:00+07',
-    'CGV2026000004',
-    'bb656c14-68e8-4803-a80e-b2ac4e8804a9', '03a83c91-fc4e-4211-b989-4f363ebc884a',
-    220000.00, 159000.00, 50000.00, 329000.00,
-    'b5e7c943-91b6-4f4a-9846-a92fef15a242', 'confirmed',
-    NULL, '2026-11-05 10:35:00+07', 16, 0
-),
--- Đơn 5 (Suất tương lai Doraemon - Phòng 1): Trần Thị Minh Anh, 1 vé B01 (90k) + Bắp Caramel (65k) = 155k (pending)
-(
-    'b2222222-2222-4222-a222-222222222222',
-    now(), now(),
-    'CGV2026000005',
-    '93852855-f0a3-4a81-a1b1-d3af94e8e74f', '90359f2d-ff72-4a20-9118-c2601fa82aad',
-    90000.00, 65000.00, 0.00, 155000.00,
-    NULL, 'pending',
-    now() + INTERVAL '15 minutes', NULL, 7, 0
-),
--- Đơn 6 (Đã hủy): Lê Hoàng Quốc Bảo, vé A01 đã hủy
-(
-    'b3333333-3333-4333-a333-333333333333',
-    '2026-11-01 08:00:00+07', '2026-11-01 08:20:00+07',
-    'CGV2026000006',
-    '6d6512bc-4edf-4e58-84de-1875da7e66fa', '40dce532-a6b9-455f-83d3-987cefe55d9a',
-    0.00, 0.00, 0.00, 0.00,
-    NULL, 'cancelled',
-    '2026-11-01 08:15:00+07', NULL, 0, 0
-),
--- Đơn 7 (Beta Ung Văn Khiêm - Đã hoàn tiền): Phạm Ngọc Thảo Vy, 2 vé VIP D01,D02 (230k)
-(
-    'b4444444-4444-4444-a444-444444444444',
-    '2026-11-02 19:00:00+07', '2026-11-02 19:30:00+07',
-    'BETA2026000007',
-    '11111111-1111-4111-a111-111111111104', '55555555-5555-4555-a555-555555555501',
-    230000.00, 0.00, 0.00, 230000.00,
-    NULL, 'refunded',
-    NULL, '2026-11-02 19:05:00+07', 0, 0
-);
+INSERT INTO public.promotion_combo (promotion_id, combo_id) VALUES
+('52311111-1111-4111-8111-111111111101', '51111111-1111-4111-8111-111111111104'),
+('52311111-1111-4111-8111-111111111102', '51111111-1111-4111-8111-111111111101'),
+('52311111-1111-4111-8111-111111111103', '51111111-1111-4111-8111-111111111105'),
+('52311111-1111-4111-8111-111111111104', '51111111-1111-4111-8111-111111111102'),
+('52311111-1111-4111-8111-111111111105', '51111111-1111-4111-8111-111111111104'),
+('52211111-1111-4111-8111-111111111102', '51111111-1111-4111-8111-111111111101')
+ON CONFLICT (promotion_id, combo_id) DO NOTHING;
 
 
 -- =============================================================================
--- 4. NẠP DỮ LIỆU BẢNG BOOKING_DETAIL (12 VÉ CHI TIẾT KHỚP ĐÚNG PHÒNG & GIÁ)
+-- 4. NẠP DỮ LIỆU CHO BOOKING (11 DÒNG), BOOKING_DETAIL (15 DÒNG), BOOKING_COMBO
+--    (6 DÒNG), PAYMENT (11 DÒNG), ONLINE_PAYMENT (6 DÒNG), OFFLINE_PAYMENT (5 DÒNG)
 -- =============================================================================
-INSERT INTO public.booking_detail (
-    id, created_at, updated_at, booking_id, seat_id,
-    seat_label, seat_type, price, status, qr_code
-) VALUES
--- Đơn 1 (Phòng 1): A01, A02 (Ghế thường: 90,000đ)
-(
-    'c2fba7e5-d996-4b97-ac74-bba36ea54647',
-    '2026-11-02 17:02:53.984+07', '2026-11-02 17:02:53.984+07',
-    '8993f8f5-9255-471f-b9c5-d0daaf04fdf5',
-    'ef1a3285-bf57-406a-a188-4d86e81afe5a', 'A01', 'Ghế thường', 90000.00, 'active', 'QR-CGV2026000001-A01'
-),
-(
-    '3719de09-5c19-4717-b476-12cf6e81fbc7',
-    '2026-11-02 17:02:53.984+07', '2026-11-02 17:02:53.984+07',
-    '8993f8f5-9255-471f-b9c5-d0daaf04fdf5',
-    '9e5a1fa8-265b-4c06-99a8-cc6dbd221059', 'A02', 'Ghế thường', 90000.00, 'active', 'QR-CGV2026000001-A02'
-),
--- Đơn 2 (Phòng 2): A03, A04 (Ghế thường: 90,000đ)
-(
-    '7ecdccf1-dacd-464d-83fa-cd0af1db932a',
-    '2026-11-02 17:05:10.000+07', '2026-11-02 17:05:10.000+07',
-    'ecf3ddb2-70d3-4405-b138-e902f9a3353c',
-    '63b41e1e-4b68-477f-a398-c6aef954fc47', 'A03', 'Ghế thường', 90000.00, 'active', 'QR-CGV2026000002-A03'
-),
-(
-    'c3c5983d-a496-49c9-9aeb-98fb20e908c6',
-    '2026-11-02 17:05:10.000+07', '2026-11-02 17:05:10.000+07',
-    'ecf3ddb2-70d3-4405-b138-e902f9a3353c',
-    'ac306134-15da-46f2-85a2-bd4c83d6d9b7', 'A04', 'Ghế thường', 90000.00, 'active', 'QR-CGV2026000002-A04'
-),
--- Đơn 3 (Phòng 1): A05, A06 (Ghế thường: 90,000đ)
-(
-    '618d4693-a8cb-486a-991c-8fac3612d00e',
-    '2026-11-02 17:12:30.000+07', '2026-11-02 17:12:30.000+07',
-    '485403d8-6b5f-4719-9455-5fb87cb92f5c',
-    'd9111a3c-8b5b-466c-a63c-2c317cdd09cd', 'A05', 'Ghế thường', 90000.00, 'active', 'QR-CGV2026000003-A05'
-),
-(
-    '4c646a8d-d908-437f-a210-9d6fd66d653d',
-    '2026-11-02 17:12:30.000+07', '2026-11-02 17:12:30.000+07',
-    '485403d8-6b5f-4719-9455-5fb87cb92f5c',
-    'f9b993eb-7b07-43a4-bf3f-f8c4358db93f', 'A06', 'Ghế thường', 90000.00, 'active', 'QR-CGV2026000003-A06'
-),
--- Đơn 4 (Phòng 2): D01, D02 (Ghế VIP: 90,000 + 20,000 = 110,000đ)
-(
-    'd1111111-1111-4111-a111-111111111111',
-    '2026-11-05 10:30:00+07', '2026-11-05 10:30:00+07',
-    'b1111111-1111-4111-a111-111111111111',
-    'b1c94372-26a1-4322-af12-a9dc102d3b63', 'D01', 'Ghế VIP', 110000.00, 'active', 'QR-CGV2026000004-D01'
-),
-(
-    'd2222222-2222-4222-a222-222222222222',
-    '2026-11-05 10:30:00+07', '2026-11-05 10:30:00+07',
-    'b1111111-1111-4111-a111-111111111111',
-    'cbdd32ca-2552-4658-8838-53190b76989f', 'D02', 'Ghế VIP', 110000.00, 'active', 'QR-CGV2026000004-D02'
-),
--- Đơn 5 (Phòng 1 - Suất tương lai): B01 (Ghế thường: 90,000đ)
-(
-    'd3333333-3333-4333-a333-333333333333',
-    now(), now(),
-    'b2222222-2222-4222-a222-222222222222',
-    'b3879450-b3fa-490a-9e5b-2efdd45ef1ad', 'B01', 'Ghế thường', 90000.00, 'active', 'QR-CGV2026000005-B01'
-),
--- Đơn 6 (Đã hủy): A01 trạng thái cancelled
-(
-    'd4444444-4444-4444-a444-444444444444',
-    '2026-11-01 08:00:00+07', '2026-11-01 08:20:00+07',
-    'b3333333-3333-4333-a333-333333333333',
-    'ef1a3285-bf57-406a-a188-4d86e81afe5a', 'A01', 'Ghế thường', 90000.00, 'cancelled', 'QR-CGV2026000006-A01'
-),
--- Đơn 7 (Beta Ung Văn Khiêm - Phòng d973456e): D01, D02 VIP (95k + 20k = 115,000đ/ghế)
-(
-    'd5555555-5555-4555-a555-555555555555',
-    '2026-11-02 19:00:00+07', '2026-11-02 19:30:00+07',
-    'b4444444-4444-4444-a444-444444444444',
-    'f09c2497-9629-4d0f-856e-0e70d4e2ad0d', 'D01', 'Ghế VIP', 115000.00, 'cancelled', 'QR-BETA2026000007-D01'
-),
-(
-    'd6666666-6666-4666-a666-666666666666',
-    '2026-11-02 19:00:00+07', '2026-11-02 19:30:00+07',
-    'b4444444-4444-4444-a444-444444444444',
-    'aaefdc33-2930-45ac-be6d-8db49dbef8a0', 'D02', 'Ghế VIP', 115000.00, 'cancelled', 'QR-BETA2026000007-D02'
-);
+DO $$
+DECLARE
+    v_users       UUID[];
+    v_st1         RECORD;
+    v_st2         RECORD;
+    v_st3         RECORD;
+    v_bk_ids      UUID[] := ARRAY[
+        '55000000-0000-4000-8000-000000000001'::UUID,
+        '55000000-0000-4000-8000-000000000002'::UUID,
+        '55000000-0000-4000-8000-000000000003'::UUID,
+        '55000000-0000-4000-8000-000000000004'::UUID,
+        '55000000-0000-4000-8000-000000000005'::UUID,
+        '55000000-0000-4000-8000-000000000006'::UUID,
+        '55000000-0000-4000-8000-000000000007'::UUID,
+        '55000000-0000-4000-8000-000000000008'::UUID,
+        '55000000-0000-4000-8000-000000000009'::UUID,
+        '55000000-0000-4000-8000-000000000010'::UUID,
+        '55000000-0000-4000-8000-000000000011'::UUID
+    ];
+    v_pm_ids      UUID[] := ARRAY[
+        '56000000-0000-4000-8000-000000000001'::UUID,
+        '56000000-0000-4000-8000-000000000002'::UUID,
+        '56000000-0000-4000-8000-000000000003'::UUID,
+        '56000000-0000-4000-8000-000000000004'::UUID,
+        '56000000-0000-4000-8000-000000000005'::UUID,
+        '56000000-0000-4000-8000-000000000006'::UUID,
+        '56000000-0000-4000-8000-000000000007'::UUID,
+        '56000000-0000-4000-8000-000000000008'::UUID,
+        '56000000-0000-4000-8000-000000000009'::UUID,
+        '56000000-0000-4000-8000-000000000010'::UUID,
+        '56000000-0000-4000-8000-000000000011'::UUID
+    ];
+    v_s1 RECORD; v_s2 RECORD; v_s3 RECORD; v_s4 RECORD; v_s5 RECORD;
+    v_s6 RECORD; v_s7 RECORD; v_s8 RECORD; v_s9 RECORD; v_s10 RECORD;
+    v_s11 RECORD; v_s12 RECORD; v_s13 RECORD; v_s14 RECORD;
+    v_rec RECORD;
+BEGIN
+    IF to_regclass('public.users') IS NULL
+       OR to_regclass('public.showtime') IS NULL
+       OR to_regclass('public.seat') IS NULL THEN
+        RAISE EXCEPTION 'Chưa có bảng users/showtime/seat. Hãy chạy script 01_ & 02_ của Module 1, 2, 3, 4 trước.';
+    END IF;
 
+    SELECT array_agg(id ORDER BY code) INTO v_users
+    FROM (SELECT id, code FROM public.users WHERE deleted_at IS NULL AND is_active = TRUE ORDER BY code LIMIT 5) u;
 
--- =============================================================================
--- 5. NẠP DỮ LIỆU BẢNG BOOKING_COMBO (5 DÒNG >= 5 DÒNG)
--- =============================================================================
-INSERT INTO public.booking_combo (
-    id, created_at, updated_at, booking_id, combo_id,
-    quantity, unit_price, subtotal
-) VALUES
-(
-    'b493511c-bbf5-4939-8f25-9f578c23fd3f',
-    '2026-11-02 17:02:53.984+07', '2026-11-02 17:02:53.984+07',
-    '8993f8f5-9255-471f-b9c5-d0daaf04fdf5',
-    'cb4fb778-334e-4afe-bdf5-981b8a7f69da', 1, 89000.00, 89000.00
-),
-(
-    '22cebe31-6cca-4c42-a830-72ce120eab78',
-    '2026-11-02 17:05:10.000+07', '2026-11-02 17:05:10.000+07',
-    'ecf3ddb2-70d3-4405-b138-e902f9a3353c',
-    'cc5ef555-dd69-4657-977f-db9b1c244a47', 1, 119000.00, 119000.00
-),
-(
-    '89d719a3-f802-4089-a49c-15b6758da930',
-    '2026-11-02 17:12:30.000+07', '2026-11-02 17:12:30.000+07',
-    '485403d8-6b5f-4719-9455-5fb87cb92f5c',
-    '56698f25-90b9-43b2-b50b-c4fb132db349', 1, 199000.00, 199000.00
-),
-(
-    'c1111111-1111-4111-a111-111111111111',
-    '2026-11-05 10:30:00+07', '2026-11-05 10:30:00+07',
-    'b1111111-1111-4111-a111-111111111111',
-    '012943a4-7c3f-456f-b0f5-446ec2dc71b3', 1, 159000.00, 159000.00
-),
-(
-    'c2222222-2222-4222-a222-222222222222',
-    now(), now(),
-    'b2222222-2222-4222-a222-222222222222',
-    'cb555555-5555-4555-a555-555555555555', 1, 65000.00, 65000.00
-);
+    IF v_users IS NULL OR array_length(v_users, 1) < 3 THEN
+        RAISE EXCEPTION 'Cần ít nhất 3 người dùng đang hoạt động trong public.users.';
+    END IF;
 
+    -- Lấy tối đa 3 suất chiếu hợp lệ theo EERD (có cinema_id, room_no)
+    SELECT id, cinema_id, room_no, base_price, start_time INTO v_st1
+    FROM public.showtime
+    WHERE deleted_at IS NULL AND status::TEXT NOT IN ('cancelled', 'ended')
+    ORDER BY start_time DESC LIMIT 1 OFFSET 0;
 
--- =============================================================================
--- 6. NẠP DỮ LIỆU BẢNG PAYMENT (6 DÒNG GIAO DỊCH >= 5 DÒNG)
--- =============================================================================
-INSERT INTO public.payment (
-    id, created_at, updated_at, booking_id, method,
-    amount, status, transaction_id, gateway_response, paid_at
-) VALUES
-(
-    '0a29e492-2b63-4a0d-a149-13aa79b64454',
-    '2026-11-02 17:02:53.984+07', '2026-11-02 17:02:53.984+07',
-    '8993f8f5-9255-471f-b9c5-d0daaf04fdf5',
-    'momo', 215200.00, 'success',
-    'MOMO_TXN_20261102_001', '{"partnerCode":"MOMO","resultCode":0,"message":"Successful"}', '2026-11-02 17:02:53.984+07'
-),
-(
-    '80b0db4e-139c-487c-bf75-77eaf5e1191c',
-    '2026-11-02 17:05:10.000+07', '2026-11-02 17:05:10.000+07',
-    'ecf3ddb2-70d3-4405-b138-e902f9a3353c',
-    'vnpay', 299000.00, 'success',
-    'VNPAY_TXN_20261102_002', '{"vnp_ResponseCode":"00","vnp_Message":"Confirm Success"}', '2026-11-02 17:05:10.000+07'
-),
-(
-    'c9dceffc-2e02-4b1d-b9c8-7168c91fb707',
-    '2026-11-02 17:12:30.000+07', '2026-11-02 17:12:30.000+07',
-    '485403d8-6b5f-4719-9455-5fb87cb92f5c',
-    'zalopay', 379000.00, 'success',
-    'ZP_TXN_20261102_003', '{"returncode":1,"returnmessage":"Giao dich thanh cong"}', '2026-11-02 17:12:30.000+07'
-),
-(
-    'e1111111-1111-4111-a111-111111111111',
-    '2026-11-05 10:35:00+07', '2026-11-05 10:35:00+07',
-    'b1111111-1111-4111-a111-111111111111',
-    'credit_card', 329000.00, 'success',
-    'VCB_VISA_20261105_004', '{"authCode":"892311","status":"APPROVED"}', '2026-11-05 10:35:00+07'
-),
-(
-    'e2222222-2222-4222-a222-222222222222',
-    now(), now(),
-    'b2222222-2222-4222-a222-222222222222',
-    'banking', 155000.00, 'pending',
-    'VNPAY_PENDING_005', '{"status":"Awaiting_Customer_OTP"}', NULL
-),
-(
-    'e3333333-3333-4333-a333-333333333333',
-    '2026-11-02 19:05:00+07', '2026-11-02 19:30:00+07',
-    'b4444444-4444-4444-a444-444444444444',
-    'momo', 230000.00, 'refunded',
-    'MOMO_REFUND_20261102_007', '{"resultCode":0,"message":"Refunded by customer request"}', '2026-11-02 19:05:00+07'
-);
+    SELECT id, cinema_id, room_no, base_price, start_time INTO v_st2
+    FROM public.showtime
+    WHERE deleted_at IS NULL AND status::TEXT NOT IN ('cancelled', 'ended')
+    ORDER BY start_time DESC LIMIT 1 OFFSET 1;
+
+    SELECT id, cinema_id, room_no, base_price, start_time INTO v_st3
+    FROM public.showtime
+    WHERE deleted_at IS NULL AND status::TEXT NOT IN ('cancelled', 'ended')
+    ORDER BY start_time DESC LIMIT 1 OFFSET 2;
+
+    IF v_st3.id IS NULL THEN
+        RAISE EXCEPTION 'Cần ít nhất 3 suất chiếu chưa bị hủy hoặc kết thúc để nạp đơn vé mẫu.';
+    END IF;
+
+    -- Lấy 12 ghế đầu liên tiếp của phòng suất 1 (khớp thứ tự A1..A10, B1..B2 không hở 1 ghế)
+    FOR v_rec IN
+        SELECT s.cinema_id, s.room_no, s."row", s.col,
+               (v_st1.base_price + COALESCE(t.surcharge, 0))::NUMERIC(12,2) AS seat_price
+        FROM public.seat s
+        JOIN public.type t ON t.id = s.type_id
+        WHERE s.cinema_id = v_st1.cinema_id AND s.room_no = v_st1.room_no AND s.deleted_at IS NULL
+        ORDER BY s."row" ASC, s.col ASC
+        LIMIT 12
+    LOOP
+        IF v_s1 IS NULL THEN v_s1 := v_rec;
+        ELSIF v_s2 IS NULL THEN v_s2 := v_rec;
+        ELSIF v_s3 IS NULL THEN v_s3 := v_rec;
+        ELSIF v_s4 IS NULL THEN v_s4 := v_rec;
+        ELSIF v_s5 IS NULL THEN v_s5 := v_rec;
+        ELSIF v_s6 IS NULL THEN v_s6 := v_rec;
+        ELSIF v_s7 IS NULL THEN v_s7 := v_rec;
+        ELSIF v_s8 IS NULL THEN v_s8 := v_rec;
+        ELSIF v_s9 IS NULL THEN v_s9 := v_rec;
+        ELSIF v_s10 IS NULL THEN v_s10 := v_rec;
+        ELSIF v_s11 IS NULL THEN v_s11 := v_rec;
+        ELSE v_s12 := v_rec;
+        END IF;
+    END LOOP;
+
+    IF v_s12 IS NULL THEN
+        RAISE EXCEPTION 'Phòng (% - phòng %) cần tối thiểu 12 ghế để nạp booking_detail mẫu.', v_st1.cinema_id, v_st1.room_no;
+    END IF;
+
+    -- Mỗi vé phải lấy ghế và giá từ đúng phòng của suất chiếu.
+    SELECT s.cinema_id, s.room_no, s."row", s.col,
+           (v_st2.base_price + COALESCE(t.surcharge, 0))::NUMERIC(12,2) AS seat_price
+    INTO v_s13
+    FROM public.seat s
+    JOIN public.type t ON t.id = s.type_id
+    WHERE s.cinema_id = v_st2.cinema_id AND s.room_no = v_st2.room_no AND s.deleted_at IS NULL
+    ORDER BY s."row", s.col
+    LIMIT 1;
+
+    SELECT s.cinema_id, s.room_no, s."row", s.col,
+           (v_st3.base_price + COALESCE(t.surcharge, 0))::NUMERIC(12,2) AS seat_price
+    INTO v_s14
+    FROM public.seat s
+    JOIN public.type t ON t.id = s.type_id
+    WHERE s.cinema_id = v_st3.cinema_id AND s.room_no = v_st3.room_no AND s.deleted_at IS NULL
+    ORDER BY s."row", s.col
+    LIMIT 1;
+
+    IF v_s13 IS NULL OR v_s14 IS NULL THEN
+        RAISE EXCEPTION 'Phòng của suất chiếu mẫu thứ hai và thứ ba phải có ghế còn hoạt động.';
+    END IF;
+
+    -- Các bảng chi tiết và thanh toán được xóa theo FK ON DELETE CASCADE.
+    DELETE FROM public.booking WHERE id = ANY(v_bk_ids);
+
+    -- Chèn 11 đơn BOOKING bao phủ mọi trạng thái (confirmed, pending, cancelled, expired, refunded)
+    INSERT INTO public.booking (
+        id, booking_code, booking_time, created_at, status,
+        ticket_total, combo_total, discount_amount, final_amount,
+        points_used, points_earned, expire_at, confirmed_at,
+        user_id, showtime_id, promotion_id
+    ) VALUES
+    -- 1. Confirmed (Online MoMo + SUMMER2026 20%): 2 ghế + My Combo (89k)
+    (v_bk_ids[1], 'BK2026000001', '2026-11-02 17:02:53+07', '2026-11-02 17:02:53+07', 'confirmed',
+     v_s1.seat_price + v_s2.seat_price, 89000.00,
+     ROUND((v_s1.seat_price + v_s2.seat_price + 89000.00) * 0.20, 2),
+     (v_s1.seat_price + v_s2.seat_price + 89000.00) - ROUND((v_s1.seat_price + v_s2.seat_price + 89000.00) * 0.20, 2),
+     0, FLOOR(((v_s1.seat_price + v_s2.seat_price + 89000.00) - ROUND((v_s1.seat_price + v_s2.seat_price + 89000.00) * 0.20, 2)) * 0.05 / 1000),
+     NULL, '2026-11-02 17:04:00+07', v_users[1], v_st1.id, '52111111-1111-4111-8111-111111111101'),
+
+    -- 2. Confirmed (Online VNPay): 2 ghế + Couple Combo (119k)
+    (v_bk_ids[2], 'BK2026000002', '2026-11-02 17:15:00+07', '2026-11-02 17:15:00+07', 'confirmed',
+     v_s3.seat_price + v_s4.seat_price, 119000.00, 0.00,
+     v_s3.seat_price + v_s4.seat_price + 119000.00,
+     0, FLOOR((v_s3.seat_price + v_s4.seat_price + 119000.00) * 0.05 / 1000),
+     NULL, '2026-11-02 17:18:00+07', v_users[2], v_st1.id, NULL),
+
+    -- 3. Confirmed (Online ZaloPay + NEWUSER50K): 2 ghế + Family Feast (199k)
+    (v_bk_ids[3], 'BK2026000003', '2026-11-02 18:10:00+07', '2026-11-02 18:10:00+07', 'confirmed',
+     v_s5.seat_price + v_s6.seat_price, 199000.00, 50000.00,
+     GREATEST(0, v_s5.seat_price + v_s6.seat_price + 199000.00 - 50000.00),
+     0, FLOOR(GREATEST(0, v_s5.seat_price + v_s6.seat_price + 199000.00 - 50000.00) * 0.05 / 1000),
+     NULL, '2026-11-02 18:12:00+07', v_users[3], v_st1.id, '52211111-1111-4111-8111-111111111101'),
+
+    -- 4. Confirmed (Online Credit Card + FREESOLO1 tặng 1 bắp 65k): 2 ghế + Bắp Caramel (65k)
+    (v_bk_ids[4], 'BK2026000004', '2026-11-02 19:00:00+07', '2026-11-02 19:00:00+07', 'confirmed',
+     v_s7.seat_price + v_s8.seat_price, 65000.00, 65000.00,
+     v_s7.seat_price + v_s8.seat_price,
+     0, FLOOR((v_s7.seat_price + v_s8.seat_price) * 0.05 / 1000),
+     NULL, '2026-11-02 19:03:00+07', v_users[1], v_st1.id, '52311111-1111-4111-8111-111111111101'),
+
+    -- 5. Confirmed (Offline Cash tại quầy #1): 1 ghế + Nước Ép (45k)
+    (v_bk_ids[5], 'BK2026000005', '2026-11-05 10:00:00+07', '2026-11-05 10:00:00+07', 'confirmed',
+     v_s9.seat_price, 45000.00, 0.00, v_s9.seat_price + 45000.00,
+     0, FLOOR((v_s9.seat_price + 45000.00) * 0.05 / 1000),
+     NULL, '2026-11-05 10:01:00+07', v_users[2], v_st1.id, NULL),
+
+    -- 6. Confirmed (Offline Cash tại quầy #2): 1 ghế
+    (v_bk_ids[6], 'BK2026000006', '2026-11-05 11:00:00+07', '2026-11-05 11:00:00+07', 'confirmed',
+     v_s10.seat_price, 0.00, 0.00, v_s10.seat_price,
+     0, FLOOR(v_s10.seat_price * 0.05 / 1000),
+     NULL, '2026-11-05 11:01:00+07', v_users[3], v_st1.id, NULL),
+
+    -- 7. Confirmed (Offline Cash tại quầy #3): 1 ghế (bên cạnh s10 -> A10/B1 hoặc liền kề)
+    (v_bk_ids[7], 'BK2026000007', '2026-11-05 12:00:00+07', '2026-11-05 12:00:00+07', 'confirmed',
+     v_s11.seat_price, 0.00, 0.00, v_s11.seat_price,
+     0, FLOOR(v_s11.seat_price * 0.05 / 1000),
+     NULL, '2026-11-05 12:01:00+07', v_users[1], v_st1.id, NULL),
+
+    -- 8. Pending (đang giữ chỗ 15 phút - Online Banking pending): 1 ghế + Bắp Caramel (65k)
+    (v_bk_ids[8], 'BK2026000008', now(), now(), 'pending',
+     v_s12.seat_price, 65000.00, 0.00, v_s12.seat_price + 65000.00,
+     0, FLOOR((v_s12.seat_price + 65000.00) * 0.05 / 1000),
+     now() + INTERVAL '15 minutes', NULL, v_users[2], v_st1.id, NULL),
+
+    -- 9. Refunded (Online MoMo refunded đúng bằng final_amount): 1 ghế ở st2
+    (v_bk_ids[9], 'BK2026000009', '2026-11-02 19:30:00+07', '2026-11-02 19:30:00+07', 'refunded',
+     v_s13.seat_price, 0.00, 0.00, v_s13.seat_price,
+     0, 0, NULL, '2026-11-02 19:32:00+07', v_users[3], v_st2.id, NULL),
+
+    -- 10. Confirmed (Offline Cash tại quầy #4): 1 ghế ở st3
+    (v_bk_ids[10], 'BK2026000010', '2026-11-06 09:00:00+07', '2026-11-06 09:00:00+07', 'confirmed',
+     v_s14.seat_price, 0.00, 0.00, v_s14.seat_price,
+     0, FLOOR(v_s14.seat_price * 0.05 / 1000),
+     NULL, '2026-11-06 09:02:00+07', v_users[2], v_st3.id, NULL),
+
+    -- 11. Cancelled (Offline Cash thất bại / hủy tại quầy #5): 1 ghế cancelled
+    (v_bk_ids[11], 'BK2026000011', '2026-11-01 08:00:00+07', '2026-11-01 08:00:00+07', 'cancelled',
+     0.00, 0.00, 0.00, 0.00,
+     0, 0, '2026-11-01 08:15:00+07', NULL, v_users[3], v_st1.id, NULL);
+
+    -- Chèn 15 dòng BOOKING_DETAIL với PK tổ hợp (booking_id, ticket_no)
+    INSERT INTO public.booking_detail (
+        booking_id, ticket_no, price, status, qrcode, cinema_id, room_no, "row", col
+    ) VALUES
+    (v_bk_ids[1],  1, v_s1.seat_price,  'active',    'QR-BK2026000001-1', v_s1.cinema_id,  v_s1.room_no,  v_s1."row",  v_s1.col),
+    (v_bk_ids[1],  2, v_s2.seat_price,  'active',    'QR-BK2026000001-2', v_s2.cinema_id,  v_s2.room_no,  v_s2."row",  v_s2.col),
+    (v_bk_ids[2],  1, v_s3.seat_price,  'active',    'QR-BK2026000002-1', v_s3.cinema_id,  v_s3.room_no,  v_s3."row",  v_s3.col),
+    (v_bk_ids[2],  2, v_s4.seat_price,  'active',    'QR-BK2026000002-2', v_s4.cinema_id,  v_s4.room_no,  v_s4."row",  v_s4.col),
+    (v_bk_ids[3],  1, v_s5.seat_price,  'active',    'QR-BK2026000003-1', v_s5.cinema_id,  v_s5.room_no,  v_s5."row",  v_s5.col),
+    (v_bk_ids[3],  2, v_s6.seat_price,  'active',    'QR-BK2026000003-2', v_s6.cinema_id,  v_s6.room_no,  v_s6."row",  v_s6.col),
+    (v_bk_ids[4],  1, v_s7.seat_price,  'active',    'QR-BK2026000004-1', v_s7.cinema_id,  v_s7.room_no,  v_s7."row",  v_s7.col),
+    (v_bk_ids[4],  2, v_s8.seat_price,  'active',    'QR-BK2026000004-2', v_s8.cinema_id,  v_s8.room_no,  v_s8."row",  v_s8.col),
+    (v_bk_ids[5],  1, v_s9.seat_price,  'active',    'QR-BK2026000005-1', v_s9.cinema_id,  v_s9.room_no,  v_s9."row",  v_s9.col),
+    (v_bk_ids[6],  1, v_s10.seat_price, 'used',      'QR-BK2026000006-1', v_s10.cinema_id, v_s10.room_no, v_s10."row", v_s10.col),
+    (v_bk_ids[7],  1, v_s11.seat_price, 'active',    'QR-BK2026000007-1', v_s11.cinema_id, v_s11.room_no, v_s11."row", v_s11.col),
+    (v_bk_ids[8],  1, v_s12.seat_price, 'active',    'QR-BK2026000008-1', v_s12.cinema_id, v_s12.room_no, v_s12."row", v_s12.col),
+    (v_bk_ids[9],  1, v_s13.seat_price, 'cancelled', 'QR-BK2026000009-1', v_s13.cinema_id, v_s13.room_no, v_s13."row", v_s13.col),
+    (v_bk_ids[10], 1, v_s14.seat_price, 'active',    'QR-BK2026000010-1', v_s14.cinema_id, v_s14.room_no, v_s14."row", v_s14.col),
+    (v_bk_ids[11], 1, v_s3.seat_price, 'cancelled', 'QR-BK2026000011-1', v_s3.cinema_id, v_s3.room_no, v_s3."row", v_s3.col);
+
+    -- Chèn 6 dòng BOOKING_COMBO (>= 5 dòng)
+    INSERT INTO public.booking_combo (booking_id, combo_id, quantity, unit_price, subtotal) VALUES
+    (v_bk_ids[1], '51111111-1111-4111-8111-111111111101', 1,  89000.00,  89000.00),
+    (v_bk_ids[2], '51111111-1111-4111-8111-111111111102', 1, 119000.00, 119000.00),
+    (v_bk_ids[3], '51111111-1111-4111-8111-111111111103', 1, 199000.00, 199000.00),
+    (v_bk_ids[4], '51111111-1111-4111-8111-111111111104', 1,  65000.00,  65000.00),
+    (v_bk_ids[5], '51111111-1111-4111-8111-111111111105', 1,  45000.00,  45000.00),
+    (v_bk_ids[8], '51111111-1111-4111-8111-111111111104', 1,  65000.00,  65000.00);
+
+    -- Chèn 11 dòng PAYMENT (6 ONLINE_PAYMENT + 5 OFFLINE_PAYMENT -> mỗi bảng >= 5 dòng)
+    INSERT INTO public.payment (id, booking_id, amount, method, status, paid_at) VALUES
+    (v_pm_ids[1],  v_bk_ids[1],  (SELECT final_amount FROM public.booking WHERE id = v_bk_ids[1]),  'momo',        'success',  '2026-11-02 17:04:00+07'),
+    (v_pm_ids[2],  v_bk_ids[2],  (SELECT final_amount FROM public.booking WHERE id = v_bk_ids[2]),  'vnpay',       'success',  '2026-11-02 17:18:00+07'),
+    (v_pm_ids[3],  v_bk_ids[3],  (SELECT final_amount FROM public.booking WHERE id = v_bk_ids[3]),  'zalopay',     'success',  '2026-11-02 18:12:00+07'),
+    (v_pm_ids[4],  v_bk_ids[4],  (SELECT final_amount FROM public.booking WHERE id = v_bk_ids[4]),  'credit_card', 'success',  '2026-11-02 19:03:00+07'),
+    (v_pm_ids[5],  v_bk_ids[5],  (SELECT final_amount FROM public.booking WHERE id = v_bk_ids[5]),  'cash',        'success',  '2026-11-05 10:01:00+07'),
+    (v_pm_ids[6],  v_bk_ids[6],  (SELECT final_amount FROM public.booking WHERE id = v_bk_ids[6]),  'cash',        'success',  '2026-11-05 11:01:00+07'),
+    (v_pm_ids[7],  v_bk_ids[7],  (SELECT final_amount FROM public.booking WHERE id = v_bk_ids[7]),  'cash',        'success',  '2026-11-05 12:01:00+07'),
+    (v_pm_ids[8],  v_bk_ids[8],  (SELECT final_amount FROM public.booking WHERE id = v_bk_ids[8]),  'banking',     'pending',  NULL),
+    (v_pm_ids[9],  v_bk_ids[9],  (SELECT final_amount FROM public.booking WHERE id = v_bk_ids[9]),  'momo',        'refunded', '2026-11-02 19:32:00+07'),
+    (v_pm_ids[10], v_bk_ids[10], (SELECT final_amount FROM public.booking WHERE id = v_bk_ids[10]), 'cash',        'success',  '2026-11-06 09:02:00+07'),
+    (v_pm_ids[11], v_bk_ids[11], 90000.00,                                                          'cash',        'failed',   NULL);
+
+    INSERT INTO public.online_payment (payment_id, provider, transaction_id, gateway_response) VALUES
+    (v_pm_ids[1], 'MOMO',    'MOMO_TXN_20261102_001',   '{"resultCode":0,"message":"Successful"}'),
+    (v_pm_ids[2], 'VNPAY',   'VNPAY_TXN_20261102_002',  '{"vnp_ResponseCode":"00","vnp_Message":"Confirm Success"}'),
+    (v_pm_ids[3], 'ZALOPAY', 'ZLP_TXN_20261102_003',    '{"returncode":1,"returnmessage":"Success"}'),
+    (v_pm_ids[4], 'ONEPAY',  'VISA_TXN_20261102_004',   '{"authCode":"892311","status":"APPROVED"}'),
+    (v_pm_ids[8], 'VIETQR',  'VQR_PENDING_2026_008',    '{"status":"Awaiting_OTP"}'),
+    (v_pm_ids[9], 'MOMO',    'MOMO_REFUND_20261102_009','{"resultCode":0,"message":"Refunded"}');
+
+    INSERT INTO public.offline_payment (payment_id, receipt_no) VALUES
+    (v_pm_ids[5],  'POS-SVH-20261105-001'),
+    (v_pm_ids[6],  'POS-SVH-20261105-002'),
+    (v_pm_ids[7],  'POS-SVH-20261105-003'),
+    (v_pm_ids[10], 'POS-SVH-20261106-004'),
+    (v_pm_ids[11], 'POS-SVH-20261101-005-VOID');
+
+    RAISE NOTICE '>>> Nạp dữ liệu mẫu 12 bảng Module 5 thành công (6 combos, 15 promotions, 11 bookings, 15 details, 6 combos-order, 11 payments).';
+END $$;
 
 COMMIT;
