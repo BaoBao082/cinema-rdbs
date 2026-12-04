@@ -4,83 +4,93 @@ import {
   IsArray,
   IsBoolean,
   IsDateString,
+  IsIn,
   IsInt,
   IsNotEmpty,
   IsNumber,
   IsOptional,
   IsString,
+  IsUUID,
+  Max,
+  Min,
+  MinLength,
 } from 'class-validator';
+
+const AGE_RATINGS = ['P', 'K', 'C13', 'C16', 'C18', 'T13', 'T16', 'T18'] as const;
+const MOVIE_STATUSES = ['coming_soon', 'now_showing', 'ended', 'inactive'] as const;
+const SORT_OPTIONS = ['release_desc', 'duration_desc', 'surcharge_desc', 'title_asc'] as const;
 
 export class CreateMovieProcedureDto {
   @ApiProperty({ example: 'Dune: Hành Tinh Cát - Phần 3' })
   @IsString()
   @IsNotEmpty()
-  name: string;
+  @MinLength(2)
+  title: string;
 
   @ApiProperty({ example: 'Phần tiếp theo của thiên sử thi khoa học viễn tưởng trên hành tinh Arrakis.' })
   @IsString()
   @IsNotEmpty()
+  @MinLength(10)
   description: string;
 
-  @ApiProperty({ example: 155 })
+  @ApiProperty({ example: 155, minimum: 15, maximum: 480 })
   @Type(() => Number)
   @IsInt()
-  duration: number;
+  @Min(15)
+  @Max(480)
+  duration_minutes: number;
 
-  @ApiProperty({ example: 'T16', enum: ['P', 'K', 'C13', 'C16', 'C18', 'T13', 'T16', 'T18'] })
+  @ApiProperty({ example: 'T16', enum: AGE_RATINGS })
   @IsString()
-  @IsNotEmpty()
-  rated: string;
+  @IsIn(AGE_RATINGS)
+  age_rating: string;
 
-  @ApiProperty({ example: '2026-12-18T00:00:00+07:00' })
+  @ApiProperty({ example: '2026-12-18' })
   @IsDateString()
   release_date: string;
 
-  @ApiPropertyOptional({ example: true, default: true })
+  @ApiPropertyOptional({ example: '2027-02-28' })
   @IsOptional()
-  @IsBoolean()
-  is_active?: boolean;
+  @IsDateString()
+  end_date?: string;
 
-  @ApiPropertyOptional({ example: 1, default: 0 })
+  @ApiPropertyOptional({ example: 'coming_soon', enum: MOVIE_STATUSES })
   @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  display_order?: number;
+  @IsIn(MOVIE_STATUSES)
+  status?: string;
 
-  @ApiPropertyOptional({ example: 'en,vi' })
+  @ApiPropertyOptional({ example: 'en', default: 'vi' })
   @IsOptional()
   @IsString()
-  languages?: string;
-
-  @ApiPropertyOptional({ example: 'US' })
-  @IsOptional()
-  @IsString()
-  countries?: string;
-
-  @ApiPropertyOptional({ example: 'Khoa học viễn tưởng,Hành động' })
-  @IsOptional()
-  @IsString()
-  genres?: string;
+  @MinLength(2)
+  original_language?: string;
 
   @ApiPropertyOptional({ example: 'Denis Villeneuve' })
   @IsOptional()
   @IsString()
-  directors?: string;
+  director?: string;
 
-  @ApiPropertyOptional({ example: 'Timothee Chalamet,Zendaya' })
+  @ApiPropertyOptional({ example: 'https://www.cgv.vn/media/dune3.jpg' })
   @IsOptional()
   @IsString()
-  actors?: string;
+  poster_url?: string;
 
   @ApiPropertyOptional({ example: 'https://www.youtube.com/watch?v=example' })
   @IsOptional()
   @IsString()
   trailer_url?: string;
 
-  @ApiPropertyOptional({ example: 'https://www.cgv.vn/media/dune3.jpg' })
+  @ApiPropertyOptional({ type: [String], example: ['Khoa học viễn tưởng', 'Hành động'] })
   @IsOptional()
-  @IsString()
-  poster_url?: string;
+  @IsArray()
+  @IsString({ each: true })
+  genres?: string[];
+
+  @ApiPropertyOptional({ type: [String], example: ['Timothee Chalamet', 'Zendaya'] })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  actors?: string[];
 
   @ApiPropertyOptional({
     type: [String],
@@ -88,7 +98,7 @@ export class CreateMovieProcedureDto {
   })
   @IsOptional()
   @IsArray()
-  @IsString({ each: true })
+  @IsUUID('4', { each: true })
   format_ids?: string[];
 }
 
@@ -96,74 +106,69 @@ export class UpdateMovieProcedureDto {
   @ApiPropertyOptional({ example: 'Dune: Hành Tinh Cát (IMAX)' })
   @IsOptional()
   @IsString()
-  name?: string;
+  @MinLength(2)
+  title?: string;
 
   @ApiPropertyOptional({ example: 'Phiên bản đặc biệt chiếu màn hình IMAX.' })
   @IsOptional()
   @IsString()
+  @MinLength(10)
   description?: string;
 
-  @ApiPropertyOptional({ example: 168 })
+  @ApiPropertyOptional({ example: 168, minimum: 15, maximum: 480 })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
-  duration?: number;
+  @Min(15)
+  @Max(480)
+  duration_minutes?: number;
 
-  @ApiPropertyOptional({ example: 'T16', enum: ['P', 'K', 'C13', 'C16', 'C18', 'T13', 'T16', 'T18'] })
+  @ApiPropertyOptional({ example: 'T16', enum: AGE_RATINGS })
   @IsOptional()
-  @IsString()
-  rated?: string;
+  @IsIn(AGE_RATINGS)
+  age_rating?: string;
 
-  @ApiPropertyOptional({ example: '2026-12-20T00:00:00+07:00' })
+  @ApiPropertyOptional({ example: '2026-12-20' })
   @IsOptional()
   @IsDateString()
   release_date?: string;
 
-  @ApiPropertyOptional({ example: true })
+  @ApiPropertyOptional({ example: '2027-03-01' })
   @IsOptional()
+  @IsDateString()
+  end_date?: string;
+
+  @ApiPropertyOptional({ example: false, description: 'Đặt true để xóa end_date về NULL' })
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true')
   @IsBoolean()
-  is_active?: boolean;
+  clear_end_date?: boolean;
 
-  @ApiPropertyOptional({ example: 2 })
+  @ApiPropertyOptional({ example: 'now_showing', enum: MOVIE_STATUSES })
   @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  display_order?: number;
+  @IsIn(MOVIE_STATUSES)
+  status?: string;
 
-  @ApiPropertyOptional({ example: 'en,vi' })
-  @IsOptional()
-  @IsString()
-  languages?: string;
-
-  @ApiPropertyOptional({ example: 'US' })
+  @ApiPropertyOptional({ example: 'en' })
   @IsOptional()
   @IsString()
-  countries?: string;
+  @MinLength(2)
+  original_language?: string;
 
-  @ApiPropertyOptional({ example: 'Hành động,Phiêu lưu' })
+  @ApiPropertyOptional({ example: 'Denis Villeneuve (truyền "" để xóa về NULL)' })
   @IsOptional()
   @IsString()
-  genres?: string;
-
-  @ApiPropertyOptional({ example: 'Denis Villeneuve' })
-  @IsOptional()
-  @IsString()
-  directors?: string;
-
-  @ApiPropertyOptional({ example: 'Timothee Chalamet,Zendaya' })
-  @IsOptional()
-  @IsString()
-  actors?: string;
-
-  @ApiPropertyOptional({ example: 'https://www.youtube.com/watch?v=updated' })
-  @IsOptional()
-  @IsString()
-  trailer_url?: string;
+  director?: string;
 
   @ApiPropertyOptional({ example: 'https://www.cgv.vn/media/updated.jpg' })
   @IsOptional()
   @IsString()
   poster_url?: string;
+
+  @ApiPropertyOptional({ example: 'https://www.youtube.com/watch?v=updated' })
+  @IsOptional()
+  @IsString()
+  trailer_url?: string;
 }
 
 export class QueryMovieWithFormatsDto {
@@ -172,38 +177,32 @@ export class QueryMovieWithFormatsDto {
   @IsString()
   keyword?: string;
 
-  @ApiPropertyOptional({ example: 'T16' })
+  @ApiPropertyOptional({ example: 'T16', enum: AGE_RATINGS })
   @IsOptional()
-  @IsString()
-  rated?: string;
+  @IsIn(AGE_RATINGS)
+  age_rating?: string;
 
   @ApiPropertyOptional({ example: 'IMAX' })
   @IsOptional()
   @IsString()
   format_name?: string;
 
-  @ApiPropertyOptional({ example: true })
+  @ApiPropertyOptional({ example: 'now_showing', enum: MOVIE_STATUSES })
   @IsOptional()
-  @Transform(({ value }) =>
-    value === 'true' ? true : value === 'false' ? false : value,
-  )
-  @IsBoolean()
-  is_active?: boolean;
+  @IsIn(MOVIE_STATUSES)
+  status?: string;
 
-  @ApiPropertyOptional({
-    example: 'release_desc',
-    enum: ['release_desc', 'duration_desc', 'price_desc', 'name_asc'],
-  })
+  @ApiPropertyOptional({ example: 'release_desc', enum: SORT_OPTIONS })
   @IsOptional()
-  @IsString()
+  @IsIn(SORT_OPTIONS)
   sort_by?: string;
 }
 
 export class QueryMoviePerformanceDto {
-  @ApiPropertyOptional({ example: 'T16' })
+  @ApiPropertyOptional({ example: 'T16', enum: AGE_RATINGS })
   @IsOptional()
-  @IsString()
-  rated?: string;
+  @IsIn(AGE_RATINGS)
+  age_rating?: string;
 
   @ApiPropertyOptional({ example: 'IMAX' })
   @IsOptional()
@@ -220,30 +219,35 @@ export class QueryMoviePerformanceDto {
   @IsDateString()
   to_date?: string;
 
-  @ApiPropertyOptional({ example: 1 })
+  @ApiPropertyOptional({ example: 1, minimum: 0 })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
+  @Min(0)
   min_formats?: number;
 
-  @ApiPropertyOptional({ example: 0 })
+  @ApiPropertyOptional({ example: 0, minimum: 0 })
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
+  @Min(0)
   min_revenue?: number;
 }
 
 export class QueryPriceRangeDto {
-  @ApiPropertyOptional({ example: 20000, default: 0 })
+  @ApiPropertyOptional({ example: 20000, default: 0, minimum: 0 })
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
+  @Min(0)
   seat_surcharge?: number;
 }
 
 export class QueryFormatPerformanceDto {
-  @ApiProperty({ example: 2026 })
+  @ApiProperty({ example: 2026, minimum: 2000, maximum: 2100 })
   @Type(() => Number)
   @IsInt()
+  @Min(2000)
+  @Max(2100)
   year: number;
 }

@@ -1,14 +1,19 @@
--- BTL2 - Module 2: Movie & Format
--- Nguyen Gia Bao - 2452127
--- Muc 2.4: 2 Functions su dung CURSOR + LOOP + IF + Validate tham so
+-- =============================================================================
+-- BTL2 - MODULE 2: MOVIE & FORMAT (Nguyen Gia Bao - 2452127)
+-- FILE: 05_movie_module_functions.sql
+-- MUC 2.4: 2 Functions su dung CURSOR + LOOP + IF + Validate tham so
+-- =============================================================================
+
+SET client_encoding = 'UTF8';
 
 -- Function 1: Uoc tinh khoang gia ve (min/max/avg) cua mot phim theo tat ca dinh dang ho tro
-CREATE OR REPLACE FUNCTION fn_estimate_movie_ticket_price_range(
+DROP FUNCTION IF EXISTS public.fn_estimate_movie_ticket_price_range(UUID, NUMERIC);
+CREATE OR REPLACE FUNCTION public.fn_estimate_movie_ticket_price_range(
     p_movie_id       UUID,
     p_seat_surcharge NUMERIC DEFAULT 0
 )
 RETURNS TABLE (
-    movie_name       VARCHAR,
+    movie_title      VARCHAR,
     format_count     INT,
     min_ticket_price NUMERIC(12, 2),
     max_ticket_price NUMERIC(12, 2),
@@ -18,26 +23,26 @@ RETURNS TABLE (
 LANGUAGE plpgsql
 AS $$
 DECLARE
-    v_movie_name  VARCHAR;
-    v_base_price  NUMERIC(12, 2);
+    v_movie_title VARCHAR;
+    v_base_price  NUMERIC(12, 2) := 90000.00;
 
     cur_formats CURSOR FOR
-        SELECT f."name", f."price"
-        FROM "movie_format" mf
-        JOIN "format" f ON f."id" = mf."format_id"
-        WHERE mf."movie_id" = p_movie_id
-          AND f."is_active" = TRUE
-          AND f."deleted_at" IS NULL
-        ORDER BY f."price" ASC;
+        SELECT f.format_name, f.surcharge
+        FROM public.movie_format mf
+        JOIN public.format f ON f.id = mf.format_id
+        WHERE mf.movie_id = p_movie_id
+          AND f.is_active IS TRUE
+          AND f.deleted_at IS NULL
+        ORDER BY f.surcharge ASC;
 
-    v_fmt_rec     RECORD;
-    v_count       INT            := 0;
-    v_curr_price  NUMERIC(12, 2);
-    v_min_price   NUMERIC(12, 2) := NULL;
-    v_max_price   NUMERIC(12, 2) := NULL;
-    v_sum_price   NUMERIC(12, 2) := 0;
-    v_avg_price   NUMERIC(12, 2) := 0;
-    v_segment     TEXT;
+    v_fmt_rec    RECORD;
+    v_count      INT            := 0;
+    v_curr_price NUMERIC(12, 2);
+    v_min_price  NUMERIC(12, 2) := NULL;
+    v_max_price  NUMERIC(12, 2) := NULL;
+    v_sum_price  NUMERIC(12, 2) := 0;
+    v_avg_price  NUMERIC(12, 2) := 0;
+    v_segment    TEXT;
 BEGIN
     IF p_movie_id IS NULL THEN
         RAISE EXCEPTION 'Mã phim (p_movie_id) không được để trống.';
@@ -47,30 +52,33 @@ BEGIN
         RAISE EXCEPTION 'Phụ thu loại ghế (p_seat_surcharge) không được âm.';
     END IF;
 
-    SELECT "name" INTO v_movie_name
-    FROM "movie"
-    WHERE "id" = p_movie_id AND "deleted_at" IS NULL;
+    SELECT title INTO v_movie_title
+    FROM public.movie
+    WHERE id = p_movie_id AND deleted_at IS NULL;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'Không tìm thấy phim có id = %.', p_movie_id;
     END IF;
 
-    -- Lay gia co ban trung binh tu showtime cua phim (mac dinh 90.000 neu chua xep suat chieu)
-    SELECT COALESCE(ROUND(AVG("base_price"), 2), 90000.00)
-    INTO v_base_price
-    FROM "showtime"
-    WHERE "movie_id" = p_movie_id
-      AND "deleted_at" IS NULL
-      AND "status" <> 'cancelled';
+    IF to_regclass('public.showtime') IS NOT NULL THEN
+        EXECUTE
+            'SELECT COALESCE(ROUND(AVG(base_price), 2), 90000.00)
+             FROM public.showtime
+             WHERE movie_id = $1
+               AND deleted_at IS NULL
+               AND status::TEXT IS DISTINCT FROM ''cancelled'''
+        INTO v_base_price
+        USING p_movie_id;
+    END IF;
 
     OPEN cur_formats;
     LOOP
         FETCH cur_formats INTO v_fmt_rec;
         EXIT WHEN NOT FOUND;
 
-        v_count := v_count + 1;
-        v_curr_price := v_base_price + COALESCE(v_fmt_rec.price, 0) + p_seat_surcharge;
-        v_sum_price := v_sum_price + v_curr_price;
+        v_count      := v_count + 1;
+        v_curr_price := v_base_price + COALESCE(v_fmt_rec.surcharge, 0) + p_seat_surcharge;
+        v_sum_price  := v_sum_price + v_curr_price;
 
         IF v_min_price IS NULL OR v_curr_price < v_min_price THEN
             v_min_price := v_curr_price;
@@ -99,7 +107,7 @@ BEGIN
     END IF;
 
     RETURN QUERY SELECT
-        v_movie_name,
+        v_movie_title,
         v_count,
         v_min_price,
         v_max_price,
@@ -110,13 +118,16 @@ $$;
 
 
 -- Function 2: Danh gia hieu qua khai thac cua mot dinh dang chieu trong nam chi dinh
-CREATE OR REPLACE FUNCTION fn_evaluate_format_performance(
+-- Ho tro chuan EERD (loc chinh xac s.format_id = p_format_id neu showtime co format_id)
+-- va dung AT TIME ZONE 'Asia/Ho_Chi_Minh' de khong lech mui gio session.
+DROP FUNCTION IF EXISTS public.fn_evaluate_format_performance(UUID, INT);
+CREATE OR REPLACE FUNCTION public.fn_evaluate_format_performance(
     p_format_id   UUID,
     p_target_year INT
 )
 RETURNS TABLE (
     format_name        VARCHAR,
-    surcharge          INT,
+    surcharge          NUMERIC(12, 2),
     total_movies       INT,
     total_showtimes    INT,
     total_revenue      NUMERIC(12, 2),
@@ -126,29 +137,19 @@ RETURNS TABLE (
 LANGUAGE plpgsql
 AS $$
 DECLARE
-    v_fmt_name    VARCHAR;
-    v_fmt_price   INT;
+    v_fmt_name            VARCHAR;
+    v_fmt_surcharge       NUMERIC(12, 2);
+    v_has_showtime        BOOLEAN := (to_regclass('public.showtime') IS NOT NULL);
+    v_has_booking         BOOLEAN := (to_regclass('public.booking') IS NOT NULL);
+    v_showtime_has_fmt_id BOOLEAN := FALSE;
 
-    cur_format_movies CURSOR FOR
-        SELECT
-            m."id" AS movie_id,
-            COUNT(DISTINCT s."id")::INT AS showtime_cnt,
-            COALESCE(SUM(CASE WHEN b."id" IS NOT NULL THEN b."final_amount" ELSE 0 END), 0)::NUMERIC(12, 2) AS movie_rev
-        FROM "movie_format" mf
-        JOIN "movie" m ON m."id" = mf."movie_id" AND m."deleted_at" IS NULL
-        LEFT JOIN "showtime" s ON s."movie_id" = m."id"
-                              AND s."deleted_at" IS NULL
-                              AND EXTRACT(YEAR FROM s."start_time") = p_target_year
-        LEFT JOIN "booking" b  ON b."showtime_id" = s."id"
-                              AND b."deleted_at" IS NULL
-                              AND b."status" = 'confirmed'
-        WHERE mf."format_id" = p_format_id
-        GROUP BY m."id";
+    cur_format_movies REFCURSOR;
+    v_sql             TEXT;
+    v_rec             RECORD;
 
-    v_rec          RECORD;
     v_movies       INT            := 0;
     v_showtimes    INT            := 0;
-    v_revenue      NUMERIC(12, 2) := 0;
+    v_revenue      NUMERIC(12, 2) := 0.00;
     v_high_rev_cnt INT            := 0;
     v_rating       TEXT;
 BEGIN
@@ -157,19 +158,59 @@ BEGIN
     END IF;
 
     IF p_target_year IS NULL OR p_target_year < 2000 OR p_target_year > 2100 THEN
-        RAISE EXCEPTION 'Năm thống kê (%) không hợp lệ (chỉ chấp nhận từ 2000 đến 2100).', COALESCE(p_target_year::TEXT, 'NULL');
+        RAISE EXCEPTION 'Năm thống kê (%) không hợp lệ (chỉ chấp nhận từ 2000 đến 2100).',
+            COALESCE(p_target_year::TEXT, 'NULL');
     END IF;
 
-    SELECT "name", "price"
-    INTO v_fmt_name, v_fmt_price
-    FROM "format"
-    WHERE "id" = p_format_id AND "deleted_at" IS NULL;
+    SELECT f.format_name, f.surcharge
+    INTO v_fmt_name, v_fmt_surcharge
+    FROM public.format f
+    WHERE f.id = p_format_id AND f.deleted_at IS NULL;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'Không tìm thấy định dạng chiếu có id = %.', p_format_id;
     END IF;
 
-    OPEN cur_format_movies;
+    IF v_has_showtime THEN
+        SELECT EXISTS (
+            SELECT 1
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name   = 'showtime'
+              AND column_name  = 'format_id'
+        ) INTO v_showtime_has_fmt_id;
+    END IF;
+
+    IF v_has_showtime AND v_has_booking THEN
+        v_sql :=
+            'SELECT
+                m.id AS movie_id,
+                COUNT(DISTINCT s.id)::INT AS showtime_cnt,
+                COALESCE(SUM(CASE WHEN b.id IS NOT NULL THEN b.final_amount ELSE 0 END), 0)::NUMERIC(12, 2) AS movie_rev
+             FROM public.movie_format mf
+             JOIN public.movie m ON m.id = mf.movie_id AND m.deleted_at IS NULL
+             LEFT JOIN public.showtime s ON s.movie_id = m.id
+                 AND s.deleted_at IS NULL
+                 AND EXTRACT(YEAR FROM (s.start_time AT TIME ZONE ''Asia/Ho_Chi_Minh'')) = $2'
+            || CASE WHEN v_showtime_has_fmt_id THEN ' AND s.format_id = $1 ' ELSE ' ' END ||
+            'LEFT JOIN public.booking b ON b.showtime_id = s.id
+                 AND b.deleted_at IS NULL
+                 AND b.status::TEXT = ''confirmed''
+             WHERE mf.format_id = $1
+             GROUP BY m.id';
+        OPEN cur_format_movies FOR EXECUTE v_sql USING p_format_id, p_target_year;
+    ELSE
+        OPEN cur_format_movies FOR
+            SELECT
+                m.id                AS movie_id,
+                0::INT              AS showtime_cnt,
+                0.00::NUMERIC(12,2) AS movie_rev
+            FROM public.movie_format mf
+            JOIN public.movie m ON m.id = mf.movie_id AND m.deleted_at IS NULL
+            WHERE mf.format_id = p_format_id
+            GROUP BY m.id;
+    END IF;
+
     LOOP
         FETCH cur_format_movies INTO v_rec;
         EXIT WHEN NOT FOUND;
@@ -198,7 +239,7 @@ BEGIN
 
     RETURN QUERY SELECT
         v_fmt_name,
-        v_fmt_price,
+        v_fmt_surcharge,
         v_movies,
         v_showtimes,
         v_revenue,

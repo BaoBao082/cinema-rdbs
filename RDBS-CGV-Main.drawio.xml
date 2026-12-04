@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="UTF-8"?>
+<?xml version='1.0' encoding='utf-8'?>
 <mxfile host="app.diagrams.net">
   <diagram name="Main" id="HeYh2dvNV84-QIKkM_3z">
     <mxGraphModel dx="2737" dy="1449" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="827" pageHeight="1169" math="0" shadow="0">
@@ -1881,7 +1881,7 @@
             <mxPoint x="823" y="279" as="targetPoint" />
           </mxGeometry>
         </mxCell>
-      </root>
+      <mxCell id="mod2-movie-total-formats" parent="T1CUco9pLKG_4CEVpT2T-1" style="whiteSpace=wrap;html=1;ellipse;fontSize=12;labelBackgroundColor=none;dashed=1;" value="total_formats" vertex="1"><mxGeometry height="40" width="130" x="3120" y="610" as="geometry" /></mxCell><mxCell id="mod2-edge-total-formats" edge="1" parent="T1CUco9pLKG_4CEVpT2T-1" source="T1CUco9pLKG_4CEVpT2T-100" target="mod2-movie-total-formats" style="html=1;endArrow=none;rounded=0;labelBackgroundColor=none;" value=""><mxGeometry relative="1" as="geometry" /></mxCell><mxCell id="mod2-movie-max-surcharge" parent="T1CUco9pLKG_4CEVpT2T-1" style="whiteSpace=wrap;html=1;ellipse;fontSize=12;labelBackgroundColor=none;dashed=1;" value="max_format_surcharge" vertex="1"><mxGeometry height="40" width="150" x="3120" y="665" as="geometry" /></mxCell><mxCell id="mod2-edge-max-surcharge" edge="1" parent="T1CUco9pLKG_4CEVpT2T-1" source="T1CUco9pLKG_4CEVpT2T-100" target="mod2-movie-max-surcharge" style="html=1;endArrow=none;rounded=0;labelBackgroundColor=none;" value=""><mxGeometry relative="1" as="geometry" /></mxCell><mxCell id="mod2-movie-tier" parent="T1CUco9pLKG_4CEVpT2T-1" style="whiteSpace=wrap;html=1;ellipse;fontSize=12;labelBackgroundColor=none;dashed=1;" value="movie_tier" vertex="1"><mxGeometry height="40" width="130" x="3120" y="720" as="geometry" /></mxCell><mxCell id="mod2-edge-movie-tier" edge="1" parent="T1CUco9pLKG_4CEVpT2T-1" source="T1CUco9pLKG_4CEVpT2T-100" target="mod2-movie-tier" style="html=1;endArrow=none;rounded=0;labelBackgroundColor=none;" value=""><mxGeometry relative="1" as="geometry" /></mxCell><mxCell id="mod2-format-is-active" parent="T1CUco9pLKG_4CEVpT2T-1" style="whiteSpace=wrap;html=1;ellipse;fontSize=12;labelBackgroundColor=none;" value="is_active" vertex="1"><mxGeometry height="40" width="130" x="3560" y="949" as="geometry" /></mxCell><mxCell id="mod2-edge-format-active" edge="1" parent="T1CUco9pLKG_4CEVpT2T-1" source="T1CUco9pLKG_4CEVpT2T-106" target="mod2-format-is-active" style="html=1;endArrow=none;rounded=0;labelBackgroundColor=none;" value=""><mxGeometry relative="1" as="geometry" /></mxCell></root>
     </mxGraphModel>
   </diagram>
 </mxfile>

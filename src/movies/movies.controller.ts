@@ -6,6 +6,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Query,
@@ -55,7 +56,7 @@ export class MoviesController {
     summary: '[BTL2 2.1 & 3.1] Cập nhật phim qua Stored Procedure sp_update_movie',
   })
   updateViaProcedure(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: UpdateMovieProcedureDto,
   ) {
     return this.moviesService.updateMovieViaProcedure(id, dto);
@@ -66,14 +67,14 @@ export class MoviesController {
   @ApiOperation({
     summary: '[BTL2 2.1 & 3.1] Xóa phim qua Stored Procedure sp_delete_movie',
   })
-  deleteViaProcedure(@Param('id') id: string) {
+  deleteViaProcedure(@Param('id', new ParseUUIDPipe()) id: string) {
     return this.moviesService.deleteMovieViaProcedure(id);
   }
 
   @Public()
   @Get('procedure/list-with-formats')
   @ApiOperation({
-    summary: '[BTL2 2.3 & 3.2] Danh sách phim kèm định dạng chiếu (JOIN 3 bảng, WHERE, ORDER BY)',
+    summary: '[BTL2 2.3 & 3.2] Danh sách phim kèm định dạng chiếu (JOIN nhiều bảng, WHERE, ORDER BY)',
   })
   getMoviesWithFormats(@Query() query: QueryMovieWithFormatsDto) {
     return this.moviesService.getMoviesWithFormatsViaProcedure(query);
@@ -94,7 +95,7 @@ export class MoviesController {
     summary: '[BTL2 2.4 & 3.3] Ước tính khoảng giá vé của phim (CURSOR + LOOP + IF)',
   })
   estimatePriceRange(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Query() query: QueryPriceRangeDto,
   ) {
     return this.moviesService.estimateMoviePriceRangeViaFunction(
@@ -109,7 +110,7 @@ export class MoviesController {
     summary: '[BTL2 2.4 & 3.3] Đánh giá hiệu quả khai thác định dạng chiếu theo năm (CURSOR + LOOP + IF)',
   })
   evaluateFormatPerformance(
-    @Param('formatId') formatId: string,
+    @Param('formatId', new ParseUUIDPipe()) formatId: string,
     @Query() query: QueryFormatPerformanceDto,
   ) {
     return this.moviesService.evaluateFormatPerformanceViaFunction(
@@ -119,7 +120,7 @@ export class MoviesController {
   }
 
   @Get(':id')
-  findOne(@Param('id') id: string) {
+  findOne(@Param('id', new ParseUUIDPipe()) id: string) {
     return this.moviesService.findOne(id);
   }
 }
