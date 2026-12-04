@@ -5,40 +5,45 @@ DROP FUNCTION IF EXISTS public.fn_recalculate_room_total_seats(UUID, INT);
 
 
 -- MỤC 2.2.1: TRIGGER KIỂM TRA RÀNG BUỘC NGHIỆP VỤ (BUSINESS CONSTRAINT TRIGGER)
--- Quy tắc nghiệp vụ liên bảng (seat <-> room <-> seat_type):
+-- Quy tắc nghiệp vụ liên bảng (seat <-> room <-> cinema <-> seat_type):
 --   1. Phòng 'standard' KHÔNG được lắp ghế hạng 'deluxe' (chỉ dành cho imax/4dx).
 --   2. Phòng '4dx' KHÔNG được lắp ghế đôi 'sweetbox' (xung đột hệ thống rung thủy lực).
---   3. Không cho lắp/chuyển/khôi phục ghế vào phòng đã xóa mềm, hoặc gán loại ghế
---      đã bị xóa mềm / ngưng kích hoạt (is_active = FALSE).
---   4. Không cho xóa mềm hoặc vô hiệu hóa loại ghế đang có ghế hoạt động sử dụng.
+--   3. Không cho lắp/chuyển/khôi phục ghế vào phòng hoặc cụm rạp đã xóa mềm, hoặc gán
+--      loại ghế đã bị xóa mềm / ngưng kích hoạt (is_active = FALSE).
+--   4. Không cho thêm/chuyển/khôi phục phòng vào cụm rạp đã xóa mềm; không cho khôi phục
+--      phòng nếu bên trong còn ghế trỏ tới loại ghế đã bị xóa mềm / ngưng kích hoạt.
+--   5. Không cho xóa mềm hoặc vô hiệu hóa loại ghế đang có ghế hoạt động sử dụng.
 
--- Trigger 1a: Kiểm tra tương thích khi INSERT / UPDATE / KHÔI PHỤC trên bảng SEAT
+
+-- Trigger 1a: Kiểm tra tương thích & toàn vẹn khi INSERT / UPDATE / KHÔI PHỤC trên bảng SEAT
 CREATE OR REPLACE FUNCTION public.fn_trg_check_seat_room_compat()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
 DECLARE
-    v_room_type       public.room_room_type_enum;
-    v_room_name       VARCHAR;
-    v_room_deleted_at TIMESTAMPTZ;
-    v_seat_code       public.seat_type_code_enum;
-    v_type_name       VARCHAR(100);
-    v_type_active     BOOLEAN;
-    v_type_deleted_at TIMESTAMPTZ;
+    v_room_type         public.room_room_type_enum;
+    v_room_name         VARCHAR;
+    v_room_deleted_at   TIMESTAMPTZ;
+    v_cinema_deleted_at TIMESTAMPTZ;
+    v_seat_code         public.seat_type_code_enum;
+    v_type_name         VARCHAR(100);
+    v_type_active       BOOLEAN;
+    v_type_deleted_at   TIMESTAMPTZ;
 BEGIN
     -- Nếu đang xóa mềm ghế thì bỏ qua kiểm tra tương thích
     IF NEW.deleted_at IS NOT NULL THEN
         RETURN NEW;
     END IF;
 
-    -- 1. Kiểm tra phòng chiếu tồn tại và chưa bị xóa mềm
-    SELECT room_type, name, deleted_at
-    INTO v_room_type, v_room_name, v_room_deleted_at
-    FROM public.room
-    WHERE id = NEW.room_id;
+    -- 1. Kiểm tra phòng chiếu và cụm rạp cha tồn tại & chưa bị xóa mềm
+    SELECT r.room_type, r.name, r.deleted_at, c.deleted_at
+    INTO v_room_type, v_room_name, v_room_deleted_at, v_cinema_deleted_at
+    FROM public.room r
+    INNER JOIN public.cinema c ON c.id = r.cinema_id
+    WHERE r.id = NEW.room_id;
 
-    IF v_room_name IS NULL OR v_room_deleted_at IS NOT NULL THEN
-        RAISE EXCEPTION 'Lỗi toàn vẹn: Phòng chiếu ID "%" không tồn tại hoặc đã bị xóa mềm!',
+    IF v_room_name IS NULL OR v_room_deleted_at IS NOT NULL OR v_cinema_deleted_at IS NOT NULL THEN
+        RAISE EXCEPTION 'Không tìm thấy: Phòng chiếu ID "%" không tồn tại hoặc phòng/cụm rạp đã bị xóa mềm!',
             NEW.room_id;
     END IF;
 
@@ -49,7 +54,7 @@ BEGIN
     WHERE id = NEW.seat_type_id;
 
     IF v_seat_code IS NULL OR v_type_deleted_at IS NOT NULL OR v_type_active = FALSE THEN
-        RAISE EXCEPTION 'Lỗi toàn vẹn: Loại ghế ID "%" không tồn tại, đã ngưng kích hoạt hoặc đã bị xóa mềm!',
+        RAISE EXCEPTION 'Không tìm thấy: Loại ghế ID "%" không tồn tại, đã ngưng kích hoạt hoặc đã bị xóa mềm!',
             NEW.seat_type_id;
     END IF;
 
@@ -78,12 +83,13 @@ FOR EACH ROW
 EXECUTE FUNCTION public.fn_trg_check_seat_room_compat();
 
 
--- Trigger 1b: Kiểm tra tương thích ngược khi đổi room_type hoặc khôi phục ROOM
+-- Trigger 1b: Kiểm tra cụm rạp cha & tương thích ghế khi INSERT / UPDATE / KHÔI PHỤC ROOM
 CREATE OR REPLACE FUNCTION public.fn_trg_check_room_type_change()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
 DECLARE
+    v_cinema_id         UUID;
     v_cinema_deleted_at TIMESTAMPTZ;
     v_bad_count         INT := 0;
 BEGIN
@@ -92,21 +98,41 @@ BEGIN
         RETURN NEW;
     END IF;
 
-    -- Chặn khôi phục phòng nếu cụm rạp cha đã bị xóa mềm
-    IF OLD.deleted_at IS NOT NULL AND NEW.deleted_at IS NULL THEN
-        SELECT deleted_at INTO v_cinema_deleted_at
+    -- 1. Chặn thêm mới / chuyển rạp / khôi phục phòng vào cụm rạp không tồn tại hoặc đã xóa mềm
+    IF TG_OP = 'INSERT'
+       OR NEW.cinema_id IS DISTINCT FROM OLD.cinema_id
+       OR (OLD.deleted_at IS NOT NULL AND NEW.deleted_at IS NULL) THEN
+        SELECT id, deleted_at INTO v_cinema_id, v_cinema_deleted_at
         FROM public.cinema
         WHERE id = NEW.cinema_id;
 
-        IF v_cinema_deleted_at IS NOT NULL THEN
-            RAISE EXCEPTION 'Lỗi toàn vẹn: Không thể khôi phục phòng "%" vì cụm rạp cha đang bị xóa mềm!',
-                NEW.name;
+        IF v_cinema_id IS NULL OR v_cinema_deleted_at IS NOT NULL THEN
+            RAISE EXCEPTION 'Không tìm thấy: Cụm rạp ID "%" không tồn tại hoặc đã bị xóa mềm, không thể gán phòng "%"!',
+                NEW.cinema_id, NEW.name;
         END IF;
     END IF;
 
-    -- Kiểm tra xung đột loại ghế đang hoạt động bên trong phòng khi đổi room_type hoặc khôi phục
-    IF NEW.room_type IS DISTINCT FROM OLD.room_type
-       OR (OLD.deleted_at IS NOT NULL AND NEW.deleted_at IS NULL) THEN
+    -- 2. Khi khôi phục phòng, chặn nếu bên trong còn ghế active trỏ tới seat_type đã tắt/xóa mềm
+    IF TG_OP = 'UPDATE' AND OLD.deleted_at IS NOT NULL AND NEW.deleted_at IS NULL THEN
+        SELECT COUNT(*) INTO v_bad_count
+        FROM public.seat s
+        INNER JOIN public.seat_type st ON st.id = s.seat_type_id
+        WHERE s.room_id    = NEW.id
+          AND s.deleted_at IS NULL
+          AND (st.deleted_at IS NOT NULL OR st.is_active = FALSE);
+
+        IF v_bad_count > 0 THEN
+            RAISE EXCEPTION 'VI PHẠM NGHIỆP VỤ: Không thể khôi phục phòng "%" vì bên trong còn % ghế đang dùng loại ghế đã bị xóa mềm hoặc ngưng kích hoạt!',
+                NEW.name, v_bad_count;
+        END IF;
+    END IF;
+
+    -- 3. Kiểm tra xung đột loại ghế đang hoạt động bên trong phòng khi đổi room_type hoặc khôi phục
+    IF TG_OP = 'UPDATE'
+       AND (
+           NEW.room_type IS DISTINCT FROM OLD.room_type
+           OR (OLD.deleted_at IS NOT NULL AND NEW.deleted_at IS NULL)
+       ) THEN
 
         IF NEW.room_type = 'standard'::public.room_room_type_enum THEN
             SELECT COUNT(*) INTO v_bad_count
@@ -144,10 +170,11 @@ $$;
 
 DROP TRIGGER IF EXISTS trg_room_type_change_compat ON public.room;
 CREATE TRIGGER trg_room_type_change_compat
-BEFORE UPDATE OF room_type, deleted_at
+BEFORE INSERT OR UPDATE OF cinema_id, room_type, deleted_at
 ON public.room
 FOR EACH ROW
 EXECUTE FUNCTION public.fn_trg_check_room_type_change();
+
 
 -- Trigger 1c: Kiểm tra tương thích ngược & bảo vệ xóa mềm / vô hiệu hóa trên bảng SEAT_TYPE
 CREATE OR REPLACE FUNCTION public.fn_trg_check_seat_type_code_change()
@@ -226,6 +253,7 @@ EXECUTE FUNCTION public.fn_trg_check_seat_type_code_change();
 --   - B  (EERD oval nét đứt): room.total_seats      = COUNT(seat theo room_id)
 --   - A1                    : cinema.total_rooms    = COUNT(room theo cinema_id)
 --   - A2                    : cinema.total_capacity = SUM(room.total_seats theo cinema_id)
+-- Dùng SELECT ... FOR UPDATE trên bản ghi cha trước khi COUNT/SUM để tránh lost update.
 
 
 CREATE OR REPLACE FUNCTION public.fn_recalculate_room_total_seats(
@@ -237,6 +265,16 @@ AS $$
 DECLARE
     v_total_seats INT := 0;
 BEGIN
+    -- Khóa hàng phòng chiếu để chống race condition khi thêm/xóa ghế đồng thời
+    PERFORM 1
+    FROM public.room
+    WHERE id = p_room_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+
     SELECT COUNT(*)::INT INTO v_total_seats
     FROM public.seat
     WHERE room_id    = p_room_id
@@ -260,6 +298,16 @@ DECLARE
     v_total_rooms    INT := 0;
     v_total_capacity INT := 0;
 BEGIN
+    -- Khóa hàng cụm rạp để chống race condition khi nhiều phòng cập nhật đồng thời
+    PERFORM 1
+    FROM public.cinema
+    WHERE id = p_cinema_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+
     SELECT
         COUNT(*)::INT,
         COALESCE(SUM(total_seats), 0)::INT
@@ -279,6 +327,36 @@ BEGIN
       );
 END;
 $$;
+
+-- Trigger bảo vệ thuộc tính dẫn xuất room.total_seats khỏi bị sửa tay trực tiếp
+CREATE OR REPLACE FUNCTION public.fn_trg_protect_room_total_seats()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    -- pg_trigger_depth() = 1 nghĩa là câu lệnh INSERT/UPDATE trực tiếp trên bảng room
+    -- (không phải lệnh UPDATE nội bộ gọi từ trg_seat_update_room_total_seats)
+    IF pg_trigger_depth() = 1 THEN
+        IF TG_OP = 'INSERT' THEN
+            NEW.total_seats := 0;
+        ELSIF NEW.total_seats IS DISTINCT FROM OLD.total_seats THEN
+            SELECT COUNT(*)::INT INTO NEW.total_seats
+            FROM public.seat
+            WHERE room_id    = NEW.id
+              AND deleted_at IS NULL;
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_room_protect_total_seats ON public.room;
+CREATE TRIGGER trg_room_protect_total_seats
+BEFORE INSERT OR UPDATE OF total_seats
+ON public.room
+FOR EACH ROW
+EXECUTE FUNCTION public.fn_trg_protect_room_total_seats();
 
 -- Trigger 2a: Bắt sự kiện AFTER trên bảng SEAT
 CREATE OR REPLACE FUNCTION public.fn_trg_update_room_total_seats()

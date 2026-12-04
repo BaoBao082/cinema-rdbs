@@ -20,12 +20,21 @@ export class CinemaService {
   private handlePgError(error: any): never {
     const pgError = error?.driverError ?? error;
     const message: string = pgError?.message || 'Lỗi xử lý cơ sở dữ liệu.';
+    const detail: string = pgError?.detail || '';
     const code: string | undefined = pgError?.code;
 
     if (code === '23505' || message.includes('Lỗi trùng lặp')) {
       throw new ConflictException(message);
     }
-    if (message.includes('Không tìm thấy')) {
+    if (
+      code === '23503' &&
+      (message.includes('still referenced') || detail.includes('still referenced'))
+    ) {
+      throw new ConflictException(
+        `Không thể xóa vì bản ghi đang được tham chiếu: ${detail || message}`,
+      );
+    }
+    if (message.includes('Không tìm thấy') || message.includes('không tồn tại')) {
       throw new NotFoundException(message);
     }
     if (

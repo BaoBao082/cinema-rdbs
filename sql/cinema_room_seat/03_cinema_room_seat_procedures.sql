@@ -28,12 +28,14 @@ DROP PROCEDURE IF EXISTS public.sp_search_cinema_rooms(
 );
 
 
+
 -- MỤC 2.1: STORED PROCEDURES INSERT / UPDATE / DELETE CHO BẢNG CINEMA
+
 
 -- 2.1.1 THỦ TỤC THÊM MỚI CỤM RẠP (sp_insert_cinema)
 -- Kiểm tra đầy đủ: tên >= 2 ký tự & không trùng tên rạp đang tồn tại (deleted_at IS NULL),
--- địa chỉ không rỗng, SĐT 8-15 chữ số, tọa độ lat [-90, 90] / long [-180, 180],
--- link Google Maps bắt đầu bằng http(s)://.
+-- địa chỉ không rỗng, SĐT gồm chữ số & khoảng trắng (tổng 8-15 chữ số),
+-- tọa độ lat [-90, 90] / long [-180, 180], link Google Maps bắt đầu bằng http(s)://.
 -- Trả về UUID cụm rạp mới tạo qua tham số INOUT p_new_cinema_id.
 
 CREATE OR REPLACE PROCEDURE public.sp_insert_cinema(
@@ -68,13 +70,15 @@ BEGIN
         RAISE EXCEPTION 'Lỗi trùng lặp [name]: Cụm rạp "%" đã tồn tại trên hệ thống!', trim(p_name);
     END IF;
 
-    -- 2. Validate địa chỉ & số điện thoại
+    -- 2. Validate địa chỉ & số điện thoại (đồng bộ chk_cinema_phone_format)
     IF p_address IS NULL OR trim(p_address) = '' THEN
         RAISE EXCEPTION 'Lỗi nhập liệu [address]: Địa chỉ cụm rạp không được để trống!';
     END IF;
 
-    IF p_phone IS NULL OR trim(p_phone) !~ '^[0-9]{8,15}$' THEN
-        RAISE EXCEPTION 'Lỗi định dạng [phone]: Số điện thoại "%" không hợp lệ (chỉ gồm 8-15 chữ số)!',
+    IF p_phone IS NULL
+       OR trim(p_phone) !~ '^[0-9 ]+$'
+       OR length(replace(trim(p_phone), ' ', '')) NOT BETWEEN 8 AND 15 THEN
+        RAISE EXCEPTION 'Lỗi định dạng [phone]: Số điện thoại "%" không hợp lệ (chỉ gồm chữ số và khoảng trắng, tổng 8-15 chữ số)!',
             COALESCE(p_phone, 'NULL');
     END IF;
 
@@ -129,7 +133,7 @@ $$;
 --   - Chỉ cho phép cập nhật bản ghi tồn tại và chưa xóa mềm (deleted_at IS NULL).
 --   - Kiểm tra đầy đủ tính hợp lệ dữ liệu và chống trùng tên với rạp đang hoạt động khác.
 --   - Chặn chuyển is_active = FALSE nếu bảng SHOWTIME (qua room_id) vẫn còn suất chiếu
---     đang mở bán / sắp chiếu tại cụm rạp này.
+--     đang mở bán / đã đầy / sắp chiếu ('upcoming', 'open', 'full') tại cụm rạp này.
 
 CREATE OR REPLACE PROCEDURE public.sp_update_cinema(
     p_cinema_id     UUID,
@@ -209,8 +213,9 @@ BEGIN
         RAISE EXCEPTION 'Lỗi nhập liệu [address]: Địa chỉ cụm rạp không được để rỗng!';
     END IF;
 
-    IF v_target_phone !~ '^[0-9]{8,15}$' THEN
-        RAISE EXCEPTION 'Lỗi định dạng [phone]: Số điện thoại "%" không hợp lệ (chỉ gồm 8-15 chữ số)!', v_target_phone;
+    IF v_target_phone !~ '^[0-9 ]+$'
+       OR length(replace(v_target_phone, ' ', '')) NOT BETWEEN 8 AND 15 THEN
+        RAISE EXCEPTION 'Lỗi định dạng [phone]: Số điện thoại "%" không hợp lệ (chỉ gồm chữ số và khoảng trắng, tổng 8-15 chữ số)!', v_target_phone;
     END IF;
 
     IF v_target_lat IS NOT NULL AND (v_target_lat < -90 OR v_target_lat > 90) THEN
@@ -225,7 +230,7 @@ BEGIN
         RAISE EXCEPTION 'Lỗi định dạng [link_ggmap]: Đường dẫn "%" phải bắt đầu bằng http:// hoặc https://!', v_target_link;
     END IF;
 
-    -- 4. Ràng buộc nghiệp vụ: chặn ngưng hoạt động nếu còn suất chiếu đang mở bán / sắp chiếu
+    -- 4. Ràng buộc nghiệp vụ: chặn ngưng hoạt động nếu còn suất chiếu đang mở bán / đã đầy / sắp chiếu
     IF v_cinema.is_active = TRUE AND v_target_active = FALSE
        AND to_regclass('public.showtime') IS NOT NULL THEN
         EXECUTE '
@@ -234,11 +239,11 @@ BEGIN
             INNER JOIN public.room r ON r.id = st.room_id
             WHERE r.cinema_id = $1
               AND st.deleted_at IS NULL
-              AND st.status::TEXT IN (''upcoming'', ''open'')
+              AND st.status::TEXT IN (''upcoming'', ''open'', ''full'')
         ' INTO v_active_showtimes USING p_cinema_id;
 
         IF v_active_showtimes > 0 THEN
-            RAISE EXCEPTION 'Lỗi nghiệp vụ [is_active]: Không thể ngưng hoạt động rạp "%" vì vẫn còn % suất chiếu đang mở bán hoặc sắp chiếu!',
+            RAISE EXCEPTION 'Lỗi nghiệp vụ [is_active]: Không thể ngưng hoạt động rạp "%" vì vẫn còn % suất chiếu đang mở bán, đã đầy hoặc sắp chiếu!',
                 v_cinema.name, v_active_showtimes;
         END IF;
     END IF;
@@ -270,7 +275,8 @@ $$;
 -- Quy định nghiệp vụ:
 --   * BỊ CẤM XÓA:
 --     (1) Cụm rạp đang hoạt động (is_active = TRUE).
---     (2) Cụm rạp đã phát sinh suất chiếu trong bảng SHOWTIME (qua room_id).
+--     (2) Cụm rạp đang liên kết với suất chiếu trong SHOWTIME (xóa mềm chỉ kiểm tra
+--         suất chiếu chưa xóa mềm st.deleted_at IS NULL; xóa cứng kiểm tra mọi bản ghi).
 --     (3) Cụm rạp có ghế đã phát sinh vé trong BOOKING_DETAIL (khi xóa cứng).
 --   * Hỗ trợ cả 2 chế độ:
 --     - p_hard_delete = TRUE  (mặc định): xóa cứng tường minh theo thứ tự seat -> room -> cinema.
@@ -285,6 +291,7 @@ AS $$
 DECLARE
     v_name           VARCHAR(200);
     v_is_active      BOOLEAN;
+    v_hard_delete    BOOLEAN := COALESCE(p_hard_delete, TRUE);
     v_showtime_count INT := 0;
     v_booking_count  INT := 0;
 BEGIN
@@ -307,14 +314,16 @@ BEGIN
         RAISE EXCEPTION 'CHÍNH SÁCH VẬN HÀNH TỪ CHỐI: Cụm rạp "%" đang hoạt động (is_active = TRUE). Phải chuyển sang ngưng hoạt động trước khi xóa!', v_name;
     END IF;
 
-    -- 3. Chặn xóa cụm rạp có suất chiếu liên kết trong SHOWTIME (bảo toàn lịch sử vé)
+    -- 3. Chặn xóa cụm rạp có suất chiếu liên kết trong SHOWTIME
+    --    (Soft-delete bỏ qua suất chiếu đã xóa mềm; Hard-delete kiểm tra tất cả để bảo toàn FK)
     IF to_regclass('public.showtime') IS NOT NULL THEN
         EXECUTE '
             SELECT COUNT(*)
             FROM public.showtime st
             INNER JOIN public.room r ON r.id = st.room_id
             WHERE r.cinema_id = $1
-        ' INTO v_showtime_count USING p_cinema_id;
+              AND ($2 = TRUE OR st.deleted_at IS NULL)
+        ' INTO v_showtime_count USING p_cinema_id, v_hard_delete;
 
         IF v_showtime_count > 0 THEN
             RAISE EXCEPTION 'CHÍNH SÁCH TOÀN VẸN TỪ CHỐI: Cụm rạp "%" đang liên kết với % suất chiếu trong SHOWTIME, không thể xóa!',
@@ -323,7 +332,7 @@ BEGIN
     END IF;
 
     -- 4. Thực hiện xóa (cứng hoặc mềm theo thứ tự phụ thuộc khóa ngoại)
-    IF COALESCE(p_hard_delete, TRUE) THEN
+    IF v_hard_delete THEN
         IF to_regclass('public.booking_detail') IS NOT NULL THEN
             EXECUTE '
                 SELECT COUNT(*)
@@ -369,6 +378,7 @@ $$;
 
 
 -- MỤC 2.3: STORED PROCEDURES TRUY VẤN DỮ LIỆU (TRẢ VỀ REFCURSOR)
+
 
 -- 2.3.1 THỦ TỤC 1: TRA CỨU & TÌM KIẾM DANH SÁCH PHÒNG CHIẾU THEO CỤM RẠP
 -- (sp_search_cinema_rooms)
@@ -448,7 +458,7 @@ $$;
 
 -- 2.3.2 THỦ TỤC 2: BÁO CÁO QUY MÔ & PHỤ THU GHẾ THEO CỤM RẠP
 -- (sp_report_cinema_capacity)
--- JOIN 4 bảng: cinema, room, seat, seat_type.
+-- LEFT JOIN 4 bảng: cinema, room, seat, seat_type (giữ lại rạp chưa có phòng/ghế khi p_min_seats = 0).
 -- Đầy đủ: COUNT, AVG, MAX cùng WHERE (deleted_at IS NULL), GROUP BY, HAVING, ORDER BY.
 
 CREATE OR REPLACE PROCEDURE public.sp_report_cinema_capacity(
@@ -476,25 +486,28 @@ BEGIN
             c.ward,
             c.city,
             COUNT(DISTINCT r.id)::INT                                                             AS active_room_count,
-            COUNT(s.id)::INT                                                                      AS total_seat_count,
+            COUNT(st.id)::INT                                                                     AS total_seat_count,
             COUNT(CASE WHEN st.code = 'standard'::public.seat_type_code_enum THEN 1 END)::INT     AS standard_seat_count,
             COUNT(CASE WHEN st.code IN ('vip', 'sweetbox', 'deluxe') THEN 1 END)::INT             AS premium_seat_count,
-            ROUND(AVG(st.surcharge), 2)::NUMERIC(12,2)                                            AS avg_surcharge,
-            MAX(st.surcharge)::NUMERIC(12,2)                                                      AS max_surcharge
+            ROUND(COALESCE(AVG(st.surcharge), 0), 2)::NUMERIC(12,2)                               AS avg_surcharge,
+            COALESCE(MAX(st.surcharge), 0)::NUMERIC(12,2)                                         AS max_surcharge
         FROM public.cinema c
-        INNER JOIN public.room r      ON r.cinema_id = c.id
-        INNER JOIN public.seat s      ON s.room_id   = r.id
-        INNER JOIN public.seat_type st ON st.id      = s.seat_type_id
+        LEFT JOIN public.room r
+            ON r.cinema_id  = c.id
+           AND r.deleted_at IS NULL
+           AND (p_room_type IS NULL OR trim(p_room_type) = '' OR r.room_type::TEXT = lower(trim(p_room_type)))
+        LEFT JOIN public.seat s
+            ON s.room_id    = r.id
+           AND s.deleted_at IS NULL
+        LEFT JOIN public.seat_type st
+            ON st.id         = s.seat_type_id
+           AND st.deleted_at IS NULL
+           AND st.is_active  = TRUE
         WHERE c.deleted_at IS NULL
-          AND r.deleted_at IS NULL
-          AND s.deleted_at IS NULL
-          AND st.deleted_at IS NULL
           AND c.is_active  = TRUE
-          AND st.is_active = TRUE
           AND (p_city IS NULL OR trim(p_city) = '' OR c.city ILIKE '%' || trim(p_city) || '%')
-          AND (p_room_type IS NULL OR trim(p_room_type) = '' OR r.room_type::TEXT = lower(trim(p_room_type)))
         GROUP BY c.id, c.name, c.ward, c.city
-        HAVING COUNT(s.id) >= COALESCE(p_min_seats, 0)
+        HAVING COUNT(st.id) >= COALESCE(p_min_seats, 0)
         ORDER BY total_seat_count DESC, avg_surcharge DESC, c.name ASC;
 END;
 $$;

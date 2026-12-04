@@ -9,8 +9,11 @@ import {
   Patch,
   Post,
   Query,
+  UseGuards,
 } from '@nestjs/common';
-import { ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
 import { RoomsService } from './rooms.service';
 import {
   CreateRoomDto,
@@ -31,13 +34,15 @@ export class RoomsController {
 
   @Get('seat-types')
   @ApiOperation({
-    summary: 'Lấy danh sách 4 loại ghế theo EERD (standard, vip, sweetbox, deluxe)',
+    summary: 'Lấy danh sách 5 hạng ghế (4 mã code EERD: standard, vip, sweetbox, deluxe)',
   })
   listSeatTypes() {
     return this.roomsService.listSeatTypes();
   }
 
   @Patch('seat-types/:seatTypeId')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @ApiBearerAuth()
   @ApiParam({ name: 'seatTypeId', description: 'UUID loại ghế (seat_type.id)' })
   @ApiOperation({
     summary: 'Cập nhật loại ghế (test CHECK surcharge/color & Trigger chặn tắt loại ghế đang dùng)',
@@ -59,6 +64,8 @@ export class RoomsController {
 
   @Post()
   @HttpCode(201)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @ApiBearerAuth()
   @ApiOperation({
     summary: 'Tạo phòng chiếu mới (3 loại EERD: standard, imax, 4dx — Trigger tự cập nhật cinema.total_rooms)',
   })
@@ -74,6 +81,8 @@ export class RoomsController {
   }
 
   @Patch(':id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @ApiBearerAuth()
   @ApiParam({ name: 'id', description: 'UUID phòng chiếu (room.id)' })
   @ApiOperation({
     summary: 'Cập nhật phòng chiếu (demo Trigger chặn đổi IMAX -> standard khi đang có ghế deluxe)',
@@ -86,6 +95,8 @@ export class RoomsController {
   }
 
   @Delete(':id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @ApiBearerAuth()
   @ApiParam({ name: 'id', description: 'UUID phòng chiếu (room.id)' })
   @ApiOperation({ summary: 'Xóa mềm hoặc xóa cứng phòng chiếu' })
   deleteRoom(
@@ -106,6 +117,8 @@ export class RoomsController {
 
   @Post(':id/seats')
   @HttpCode(201)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @ApiBearerAuth()
   @ApiOperation({
     summary: 'Thêm ghế mới vào phòng (demo Trigger 2.2.1 luật lắp ghế & 2.2.2 tự tăng total_seats/total_capacity)',
   })
@@ -118,6 +131,8 @@ export class RoomsController {
   }
 
   @Patch(':id/seats/:seatId')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @ApiBearerAuth()
   @ApiParam({ name: 'id', description: 'UUID phòng chiếu (room.id)' })
   @ApiParam({ name: 'seatId', description: 'UUID ghế (seat.id)' })
   @ApiOperation({ summary: 'Cập nhật vị trí hoặc loại ghế (demo Trigger kiểm tra tương thích)' })
@@ -130,6 +145,8 @@ export class RoomsController {
   }
 
   @Delete(':id/seats/:seatId')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @ApiBearerAuth()
   @ApiParam({ name: 'id', description: 'UUID phòng chiếu (room.id)' })
   @ApiParam({ name: 'seatId', description: 'UUID ghế (seat.id)' })
   @ApiOperation({ summary: 'Xóa mềm/cứng ghế (demo Trigger tự giảm total_seats & total_capacity)' })
@@ -142,6 +159,8 @@ export class RoomsController {
   }
 
   @Patch(':id/seats/:seatId/restore')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @ApiBearerAuth()
   @ApiParam({ name: 'id', description: 'UUID phòng chiếu (room.id)' })
   @ApiParam({ name: 'seatId', description: 'UUID ghế (seat.id)' })
   @ApiOperation({ summary: 'Khôi phục ghế đã xóa mềm (demo Trigger tự cộng lại total_seats & total_capacity)' })

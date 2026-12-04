@@ -10,10 +10,26 @@ import {
   IsString,
 } from 'class-validator';
 
+const EERD_ROOM_TYPES = ['standard', 'imax', '4dx'] as const;
+
 const toOptionalBoolean = ({ value }: { value: unknown }) => {
   if (value === undefined || value === null || value === '') return undefined;
   if (value === true || value === 'true') return true;
   if (value === false || value === 'false') return false;
+  return value;
+};
+
+const toOptionalNumber = ({ value }: { value: unknown }) => {
+  if (value === undefined || value === null || value === '') return undefined;
+  return Number(value);
+};
+
+const toOptionalLowerString = ({ value }: { value: unknown }) => {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === 'string') {
+    const trimmed = value.trim().toLowerCase();
+    return trimmed === '' ? undefined : trimmed;
+  }
   return value;
 };
 
@@ -23,7 +39,7 @@ export class CreateCinemaProcedureDto {
   @IsString()
   name: string;
 
-  @ApiProperty({ example: '19001530' })
+  @ApiProperty({ example: '1900 1530' })
   @IsString()
   phone: string;
 
@@ -67,13 +83,13 @@ export class CreateCinemaProcedureDto {
 
   @ApiPropertyOptional({ example: 10.7721 })
   @IsOptional()
-  @Type(() => Number)
+  @Transform(toOptionalNumber)
   @IsNumber()
   lat?: number;
 
   @ApiPropertyOptional({ example: 106.6579 })
   @IsOptional()
-  @Type(() => Number)
+  @Transform(toOptionalNumber)
   @IsNumber()
   long?: number;
 
@@ -96,7 +112,7 @@ export class UpdateCinemaProcedureDto {
   @IsString()
   name?: string;
 
-  @ApiPropertyOptional({ example: '02838647256' })
+  @ApiPropertyOptional({ example: '028 3864 7256' })
   @IsOptional()
   @IsString()
   phone?: string;
@@ -142,13 +158,13 @@ export class UpdateCinemaProcedureDto {
 
   @ApiPropertyOptional({ example: 10.7721 })
   @IsOptional()
-  @Type(() => Number)
+  @Transform(toOptionalNumber)
   @IsNumber()
   lat?: number;
 
   @ApiPropertyOptional({ example: 106.6579 })
   @IsOptional()
-  @Type(() => Number)
+  @Transform(toOptionalNumber)
   @IsNumber()
   long?: number;
 
@@ -191,11 +207,14 @@ export class SearchCinemaRoomsQueryDto {
 
   @ApiPropertyOptional({
     description: 'Đúng 3 loại phòng theo EERD: standard, imax, 4dx',
-    enum: ['standard', 'imax', '4dx'],
+    enum: EERD_ROOM_TYPES,
     example: 'imax',
   })
   @IsOptional()
-  @IsString()
+  @Transform(toOptionalLowerString)
+  @IsIn(EERD_ROOM_TYPES, {
+    message: 'room_type phải thuộc đúng 3 loại EERD: standard, imax, 4dx',
+  })
   room_type?: string;
 
   @ApiPropertyOptional({ example: true })
@@ -232,15 +251,18 @@ export class ReportCinemaCapacityQueryDto {
 
   @ApiPropertyOptional({
     description: 'Đúng 3 loại phòng theo EERD: standard, imax, 4dx',
-    enum: ['standard', 'imax', '4dx'],
+    enum: EERD_ROOM_TYPES,
   })
   @IsOptional()
-  @IsString()
+  @Transform(toOptionalLowerString)
+  @IsIn(EERD_ROOM_TYPES, {
+    message: 'room_type phải thuộc đúng 3 loại EERD: standard, imax, 4dx',
+  })
   room_type?: string;
 
   @ApiPropertyOptional({ example: 400, default: 0 })
   @IsOptional()
-  @Type(() => Number)
+  @Transform(toOptionalNumber)
   @IsInt()
   min_seats?: number;
 }

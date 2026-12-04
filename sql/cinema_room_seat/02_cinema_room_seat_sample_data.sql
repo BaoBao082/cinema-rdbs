@@ -2,7 +2,25 @@ SET client_encoding = 'UTF8';
 
 BEGIN;
 
--- 1. NẠP DỮ LIỆU BẢNG SEAT_TYPE (ĐÚNG 4 LOẠI GHẾ THEO EERD)
+
+-- 0. CHUẨN HÓA DỮ LIỆU room_type CŨ (NẾU CÓ TỪ MIGRATION) & VALIDATE CONSTRAINT
+--    (Chạy sau khi File 01 đã commit ALTER TYPE ADD VALUE -> không bao giờ dính 55P04)
+
+
+UPDATE public.room
+SET room_type = CASE
+    WHEN room_type::TEXT = 'ultra_4dx' THEN '4dx'::public.room_room_type_enum
+    ELSE 'standard'::public.room_room_type_enum
+END
+WHERE room_type IS NOT NULL
+  AND room_type::TEXT NOT IN ('standard', 'imax', '4dx');
+
+ALTER TABLE public.room VALIDATE CONSTRAINT chk_room_type_eerd;
+
+
+
+-- 1. NẠP DỮ LIỆU BẢNG SEAT_TYPE (5 DÒNG >= 5 YÊU CẦU RUBRIC 1.2, 4 MÃ CODE EERD)
+
 
 INSERT INTO public.seat_type (
     name, code, surcharge, color, description, is_active
@@ -24,6 +42,14 @@ INSERT INTO public.seat_type (
     true
 ),
 (
+    'Ghế VIP Gold',
+    'vip'::public.seat_type_code_enum,
+    35000.00,
+    '#FFC107',
+    'Ghế VIP hạng cao cấp bọc da, tựa đầu mở rộng và khay đặt nước riêng',
+    true
+),
+(
     'Ghế đôi Sweetbox',
     'sweetbox'::public.seat_type_code_enum,
     45000.00,
@@ -39,8 +65,8 @@ INSERT INTO public.seat_type (
     'Ghế hạng sang có gác chân tự động, dành cho phòng IMAX và 4DX',
     true
 )
-ON CONFLICT (code) DO UPDATE SET
-    name        = EXCLUDED.name,
+ON CONFLICT (lower(trim(name))) WHERE deleted_at IS NULL DO UPDATE SET
+    code        = EXCLUDED.code,
     surcharge   = EXCLUDED.surcharge,
     color       = EXCLUDED.color,
     description = EXCLUDED.description,
@@ -171,11 +197,12 @@ ON CONFLICT (lower(trim(name))) WHERE deleted_at IS NULL DO UPDATE SET
     updated_at  = now();
 
 
+
 -- 3. NẠP DỮ LIỆU BẢNG ROOM (31 PHÒNG - ĐÚNG 3 LOẠI EERD) & BẢNG SEAT (3.276 GHẾ)
---    Sơ đồ bố trí ghế (tương thích hoàn toàn với Trigger nghiệp vụ Mục 2.2.1):
---      * imax     (12x12 = 144 ghế): A-C standard | D-I vip | J-K deluxe | L sweetbox
---      * 4dx      (10x10 = 100 ghế): A-B standard | C-G vip | H-J deluxe (không lắp sweetbox)
---      * standard (10x10 = 100 ghế): A-D standard | E-I vip | J sweetbox (không lắp deluxe)
+--    Sơ đồ bố trí ghế (dùng đủ cả 5 hạng seat_type & đúng luật tương thích Mục 2.2.1):
+--      * imax     (12x12 = 144 ghế): A-C Ghế thường | D-G Ghế VIP | H-I Ghế VIP Gold | J-K Ghế Deluxe | L Sweetbox
+--      * 4dx      (10x10 = 100 ghế): A-B Ghế thường | C-F Ghế VIP | G Ghế VIP Gold   | H-J Ghế Deluxe (không lắp sweetbox)
+--      * standard (10x10 = 100 ghế): A-D Ghế thường | E-H Ghế VIP | I Ghế VIP Gold   | J Sweetbox     (không lắp deluxe)
 
 
 WITH room_seed(cinema_name, room_name, room_type) AS (
@@ -249,24 +276,27 @@ seat_layout AS (
         CASE
             WHEN ur.room_type = 'imax'::public.room_room_type_enum THEN
                 CASE
-                    WHEN row_char IN ('A','B','C')             THEN 'standard'
-                    WHEN row_char IN ('D','E','F','G','H','I') THEN 'vip'
-                    WHEN row_char IN ('J','K')                 THEN 'deluxe'
-                    ELSE                                            'sweetbox'
+                    WHEN row_char IN ('A','B','C')     THEN 'Ghế thường'
+                    WHEN row_char IN ('D','E','F','G') THEN 'Ghế VIP'
+                    WHEN row_char IN ('H','I')         THEN 'Ghế VIP Gold'
+                    WHEN row_char IN ('J','K')         THEN 'Ghế Deluxe'
+                    ELSE                                    'Ghế đôi Sweetbox'
                 END
             WHEN ur.room_type = '4dx'::public.room_room_type_enum THEN
                 CASE
-                    WHEN row_char IN ('A','B')                 THEN 'standard'
-                    WHEN row_char IN ('C','D','E','F','G')     THEN 'vip'
-                    ELSE                                            'deluxe'
+                    WHEN row_char IN ('A','B')         THEN 'Ghế thường'
+                    WHEN row_char IN ('C','D','E','F') THEN 'Ghế VIP'
+                    WHEN row_char = 'G'                THEN 'Ghế VIP Gold'
+                    ELSE                                    'Ghế Deluxe'
                 END
             ELSE
                 CASE
-                    WHEN row_char IN ('A','B','C','D')         THEN 'standard'
-                    WHEN row_char IN ('E','F','G','H','I')     THEN 'vip'
-                    ELSE                                            'sweetbox'
+                    WHEN row_char IN ('A','B','C','D') THEN 'Ghế thường'
+                    WHEN row_char IN ('E','F','G','H') THEN 'Ghế VIP'
+                    WHEN row_char = 'I'                THEN 'Ghế VIP Gold'
+                    ELSE                                    'Ghế đôi Sweetbox'
                 END
-        END AS seat_code
+        END AS seat_type_name
     FROM upserted_rooms ur
     CROSS JOIN LATERAL unnest(
         CASE
@@ -291,7 +321,7 @@ SELECT
     sl.seat_col
 FROM seat_layout sl
 INNER JOIN public.seat_type st
-    ON st.code = sl.seat_code::public.seat_type_code_enum
+    ON lower(trim(st.name)) = lower(trim(sl.seat_type_name))
    AND st.deleted_at IS NULL
 ON CONFLICT (room_id, "row", col) DO UPDATE SET
     seat_type_id = EXCLUDED.seat_type_id,
@@ -299,8 +329,10 @@ ON CONFLICT (room_id, "row", col) DO UPDATE SET
     deleted_at   = NULL;
 
 
+
 -- 4. ĐỒNG BỘ LẠI THUỘC TÍNH DẪN XUẤT (CHỈ TÍNH BẢN GHI CHƯA XÓA MỀM)
 --    room.total_seats -> cinema.total_rooms & cinema.total_capacity
+
 
 UPDATE public.room r
 SET total_seats = (

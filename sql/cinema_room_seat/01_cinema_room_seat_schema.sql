@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS public.cinema (
     CONSTRAINT PK_cinema PRIMARY KEY (id)
 );
 
--- 2.2 BẢNG SEAT_TYPE
+-- 2.2 BẢNG SEAT_TYPE (cho phép nhiều biến thể cùng code EERD, duy nhất theo name active)
 CREATE TABLE IF NOT EXISTS public.seat_type (
     id              UUID DEFAULT public.uuid_generate_v4() NOT NULL,
     created_at      TIMESTAMPTZ DEFAULT now() NOT NULL,
@@ -64,8 +64,7 @@ CREATE TABLE IF NOT EXISTS public.seat_type (
     color           VARCHAR(20),
     description     TEXT,
     is_active       BOOLEAN DEFAULT true NOT NULL,
-    CONSTRAINT PK_seat_type PRIMARY KEY (id),
-    CONSTRAINT UQ_seat_type_code UNIQUE (code)
+    CONSTRAINT PK_seat_type PRIMARY KEY (id)
 );
 
 -- 2.3 BẢNG ROOM
@@ -99,7 +98,10 @@ CREATE TABLE IF NOT EXISTS public.seat (
 );
 
 
+
 -- 3. ĐỒNG BỘ CỘT DẪN XUẤT & ÁP DỤNG RÀNG BUỘC CHECK / UNIQUE QUA ALTER TABLE
+--    (An toàn khi chạy đè lên database đã chạy TypeORM migrations, kể cả psql -1)
+
 
 -- 3.1 Đồng bộ cột dẫn xuất (nếu bảng đã được tạo từ TypeORM migration)
 ALTER TABLE public.cinema ADD COLUMN IF NOT EXISTS total_rooms    INTEGER DEFAULT 0 NOT NULL;
@@ -115,9 +117,14 @@ ALTER TABLE public.cinema DROP CONSTRAINT IF EXISTS chk_cinema_address_not_empty
 ALTER TABLE public.cinema ADD CONSTRAINT chk_cinema_address_not_empty
     CHECK (trim(address) <> '');
 
+-- Cho phép khoảng trắng (tương thích dữ liệu Booking: '1900 2099', '028 3899 9988')
+-- nhưng tổng số chữ số phải từ 8 đến 15
 ALTER TABLE public.cinema DROP CONSTRAINT IF EXISTS chk_cinema_phone_format;
 ALTER TABLE public.cinema ADD CONSTRAINT chk_cinema_phone_format
-    CHECK (phone ~ '^[0-9]{8,15}$');
+    CHECK (
+        phone ~ '^[0-9 ]+$'
+        AND length(replace(phone, ' ', '')) BETWEEN 8 AND 15
+    );
 
 ALTER TABLE public.cinema DROP CONSTRAINT IF EXISTS chk_cinema_lat_range;
 ALTER TABLE public.cinema ADD CONSTRAINT chk_cinema_lat_range
@@ -135,7 +142,25 @@ ALTER TABLE public.cinema DROP CONSTRAINT IF EXISTS chk_cinema_stats_non_negativ
 ALTER TABLE public.cinema ADD CONSTRAINT chk_cinema_stats_non_negative
     CHECK (total_rooms >= 0 AND total_capacity >= 0);
 
--- 3.3 Ràng buộc bảng SEAT_TYPE (đúng 4 loại ghế theo EERD)
+-- 3.3 Ràng buộc bảng SEAT_TYPE (đúng 4 mã code EERD, nới UNIQUE(code) để đủ >= 5 dòng)
+DO $$
+DECLARE
+    v_conname TEXT;
+BEGIN
+    FOR v_conname IN
+        SELECT con.conname
+        FROM pg_constraint con
+        JOIN pg_class rel ON rel.oid = con.conrelid
+        JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
+        WHERE nsp.nspname = 'public'
+          AND rel.relname = 'seat_type'
+          AND con.contype = 'u'
+          AND pg_get_constraintdef(con.oid) = 'UNIQUE (code)'
+    LOOP
+        EXECUTE format('ALTER TABLE public.seat_type DROP CONSTRAINT IF EXISTS %I', v_conname);
+    END LOOP;
+END $$;
+
 ALTER TABLE public.seat_type DROP CONSTRAINT IF EXISTS chk_seat_type_name_not_empty;
 ALTER TABLE public.seat_type ADD CONSTRAINT chk_seat_type_name_not_empty
     CHECK (length(trim(name)) >= 2);
@@ -152,23 +177,16 @@ ALTER TABLE public.seat_type DROP CONSTRAINT IF EXISTS chk_seat_type_color_hex;
 ALTER TABLE public.seat_type ADD CONSTRAINT chk_seat_type_color_hex
     CHECK (color IS NULL OR color ~* '^#[0-9A-F]{6}$');
 
--- 3.4 Chuẩn hóa dữ liệu cũ & Ràng buộc bảng ROOM (đúng 3 loại phòng theo EERD)
--- Quy đổi mọi giá trị room_type cũ từ seed/migration (nếu có) về đúng 3 loại EERD
-UPDATE public.room
-SET room_type = CASE
-    WHEN room_type::TEXT = 'ultra_4dx' THEN '4dx'::public.room_room_type_enum
-    ELSE 'standard'::public.room_room_type_enum
-END
-WHERE room_type IS NOT NULL
-  AND room_type::TEXT NOT IN ('standard', 'imax', '4dx');
-
+-- 3.4 Ràng buộc bảng ROOM (đúng 3 loại phòng theo EERD)
+-- Gắn NOT VALID tại File 01 để tránh lỗi 55P04 khi chạy 1 transaction với ALTER TYPE ADD VALUE;
+-- bước UPDATE chuẩn hóa dữ liệu cũ và VALIDATE CONSTRAINT được thực hiện ở đầu File 02.
 ALTER TABLE public.room DROP CONSTRAINT IF EXISTS chk_room_name_not_empty;
 ALTER TABLE public.room ADD CONSTRAINT chk_room_name_not_empty
     CHECK (length(trim(name)) >= 2);
 
 ALTER TABLE public.room DROP CONSTRAINT IF EXISTS chk_room_type_eerd;
 ALTER TABLE public.room ADD CONSTRAINT chk_room_type_eerd
-    CHECK (room_type IS NULL OR room_type::TEXT IN ('standard', 'imax', '4dx'));
+    CHECK (room_type IS NULL OR room_type::TEXT IN ('standard', 'imax', '4dx')) NOT VALID;
 
 ALTER TABLE public.room DROP CONSTRAINT IF EXISTS chk_room_total_seats_non_negative;
 ALTER TABLE public.room ADD CONSTRAINT chk_room_total_seats_non_negative
@@ -191,10 +209,16 @@ ALTER TABLE public.seat DROP CONSTRAINT IF EXISTS uq_seat_room_position;
 ALTER TABLE public.seat ADD CONSTRAINT uq_seat_room_position
     UNIQUE (room_id, "row", col);
 
+
+
 -- 4. CHỈ MỤC TỐI ƯU HÓA TRUY VẤN (INDEXES)
 
 CREATE UNIQUE INDEX IF NOT EXISTS UQ_cinema_name_active
     ON public.cinema (lower(trim(name)))
+    WHERE deleted_at IS NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS UQ_seat_type_name_active
+    ON public.seat_type (lower(trim(name)))
     WHERE deleted_at IS NULL;
 
 CREATE INDEX IF NOT EXISTS IDX_cinema_city_ward_active

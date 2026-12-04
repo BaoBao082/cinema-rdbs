@@ -8,8 +8,11 @@ import {
   Patch,
   Post,
   Query,
+  UseGuards,
 } from '@nestjs/common';
-import { ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
 import { CinemaService } from './cinema.service';
 import {
   CalcRoomMaxRevenueQueryDto,
@@ -34,12 +37,16 @@ export class CinemaController {
   // --- MỤC 2.1: CRUD STORED PROCEDURES ---
 
   @Post('procedure/create')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @ApiBearerAuth()
   @ApiOperation({ summary: '[Mục 2.1.1] Thêm mới cụm rạp (sp_insert_cinema)' })
   insertCinema(@Body() dto: CreateCinemaProcedureDto) {
     return this.cinemaService.insertCinema(dto);
   }
 
   @Patch('procedure/:id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @ApiBearerAuth()
   @ApiParam({ name: 'id', description: 'UUID cụm rạp' })
   @ApiOperation({ summary: '[Mục 2.1.2] Cập nhật cụm rạp (sp_update_cinema)' })
   updateCinema(
@@ -50,6 +57,8 @@ export class CinemaController {
   }
 
   @Delete('procedure/:id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @ApiBearerAuth()
   @ApiParam({ name: 'id', description: 'UUID cụm rạp' })
   @ApiOperation({ summary: '[Mục 2.1.3] Xóa cụm rạp (sp_delete_cinema)' })
   deleteCinema(
