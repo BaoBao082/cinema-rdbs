@@ -14,7 +14,24 @@
 -- =============================================================================
 
 -- -----------------------------------------------------------------------------
--- 0. Hàm kiểm tra dữ liệu đầu vào dùng chung cho insert & update.
+-- 0a. Số ghế đã bán/giữ của một suất = số booking_detail còn hiệu lực (active/used)
+-- thuộc booking pending/confirmed. Đặt ở file 03 (không phải 04) để sp_delete_showtime
+-- chạy độc lập được; file 04 (trigger) và 05 (function) dùng lại hàm này.
+-- -----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION fn_showtime_sold_seats(p_showtime_id UUID)
+RETURNS INT
+LANGUAGE sql STABLE AS $$
+    SELECT COUNT(*)::INT
+    FROM booking_detail bd
+    JOIN booking b ON b.id = bd.booking_id
+    WHERE b.showtime_id = p_showtime_id
+      AND b.deleted_at IS NULL AND bd.deleted_at IS NULL
+      AND bd.status IN ('active', 'used')
+      AND b.status IN ('pending', 'confirmed');
+$$;
+
+-- -----------------------------------------------------------------------------
+-- 0b. Hàm kiểm tra dữ liệu đầu vào dùng chung cho insert & update.
 -- Các quy tắc liên bảng phức tạp (trùng lịch phòng, ngày khởi chiếu...) do trigger
 -- trg_showtime_validate (file 04) đảm nhiệm, không lặp lại ở đây.
 -- -----------------------------------------------------------------------------
@@ -36,7 +53,7 @@ BEGIN
     IF NOT FOUND THEN
         RAISE EXCEPTION 'Lỗi ràng buộc: Phim có id "%" không tồn tại hoặc đã bị xóa!', p_movie_id;
     END IF;
-    IF NOT v_active THEN
+    IF v_active IS NOT TRUE THEN      -- is_active NULL cũng bị coi là ngừng hoạt động
         RAISE EXCEPTION 'Lỗi nghiệp vụ: Phim "%" đang ngừng hoạt động, không thể xếp suất chiếu!', v_movie_name;
     END IF;
 
@@ -54,6 +71,10 @@ BEGIN
 
     IF p_start IS NULL THEN
         RAISE EXCEPTION 'Lỗi nhập liệu: Giờ bắt đầu không được để trống!';
+    END IF;
+    IF p_end IS NULL AND v_duration > 360 THEN
+        -- giờ kết thúc sẽ được tự tính = giờ bắt đầu + thời lượng phim -> kiểm tra trước ở đây
+        RAISE EXCEPTION 'Lỗi nghiệp vụ: Phim "%" dài % phút, vượt quá giới hạn 6 tiếng cho một suất chiếu!', v_movie_name, v_duration;
     END IF;
     IF p_end IS NOT NULL THEN
         IF p_end <= p_start THEN
@@ -116,7 +137,7 @@ BEGIN
                                     p_language, p_subtitle_type, p_base_price);
 
     IF v_end IS NULL THEN
-        SELECT duration INTO v_duration FROM movie WHERE id = p_movie_id;
+        SELECT duration INTO v_duration FROM movie WHERE id = p_movie_id AND deleted_at IS NULL;
         v_end := p_start_time + v_duration * INTERVAL '1 minute';
     END IF;
 
@@ -133,6 +154,11 @@ $$;
 -- 2. PROCEDURE CẬP NHẬT SUẤT CHIẾU (sp_update_showtime)
 -- - Không sửa suất đã kết thúc / đã hủy.
 -- - Trạng thái "full" do hệ thống tự tính từ số ghế trống nên không được set tay.
+--   Nếu suất đang "full" mà người dùng truyền upcoming/open (vd: chỉ sửa giá vé) thì
+--   GIỮ NGUYÊN "full" và chỉ ghi nhớ trạng thái muốn quay về khi có ghế trống lại.
+-- - Chỉ được đặt "ended" khi suất đã bắt đầu (start_time <= now()).
+-- - available_seats/status được trigger trg_showtime_init_seats (file 04) tính lại ngay khi UPDATE
+--   (đổi phòng, hoặc set tay upcoming/open khi suất đã hết ghế).
 -- - Suất đã có vé: trigger trg_showtime_validate chặn đổi phim/phòng/giờ.
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE PROCEDURE sp_update_showtime(
@@ -150,7 +176,9 @@ CREATE OR REPLACE PROCEDURE sp_update_showtime(
 LANGUAGE plpgsql
 AS $$
 DECLARE
-    v_status showtime_status_enum;
+    v_status     showtime_status_enum;
+    v_new_status showtime_status_enum;
+    v_before     showtime_status_enum;
 BEGIN
     SELECT status INTO v_status FROM showtime WHERE id = p_id AND deleted_at IS NULL;
     IF NOT FOUND THEN
@@ -168,12 +196,24 @@ BEGIN
     IF p_end_time IS NULL THEN
         RAISE EXCEPTION 'Lỗi nhập liệu: Giờ kết thúc không được để trống khi cập nhật!';
     END IF;
+    IF p_status = 'ended' AND p_start_time > now() THEN
+        RAISE EXCEPTION 'Lỗi nghiệp vụ: Không thể đặt trạng thái "ended" cho suất chưa bắt đầu (giờ bắt đầu: %)!', p_start_time;
+    END IF;
+
+    v_new_status := p_status::showtime_status_enum;
+    v_before     := NULL;
+    IF v_status = 'full' AND p_status IN ('upcoming', 'open') THEN
+        -- suất đang hết ghế: giữ "full", chỉ nhớ trạng thái sẽ quay về khi có ghế trống
+        v_new_status := 'full';
+        v_before     := p_status::showtime_status_enum;
+    END IF;
 
     UPDATE showtime
     SET movie_id = p_movie_id, room_id = p_room_id,
         start_time = p_start_time, end_time = p_end_time,
         language = p_language, subtitle_type = p_subtitle_type::showtime_subtitle_type_enum,
-        base_price = p_base_price, status = p_status::showtime_status_enum,
+        base_price = p_base_price, status = v_new_status,
+        status_before_full = v_before,
         is_active = COALESCE(p_is_active, TRUE), updated_at = now()
     WHERE id = p_id;
 END;
@@ -249,7 +289,8 @@ LANGUAGE sql STABLE AS $$
     JOIN movie  m ON m.id = s.movie_id
     JOIN room   r ON r.id = s.room_id
     JOIN cinema c ON c.id = r.cinema_id
-    WHERE s.deleted_at IS NULL
+    WHERE s.deleted_at IS NULL AND m.deleted_at IS NULL
+      AND r.deleted_at IS NULL AND c.deleted_at IS NULL
       AND (p_keyword   IS NULL OR m.name ILIKE '%' || p_keyword || '%' OR c.name ILIKE '%' || p_keyword || '%')
       AND (p_cinema_id IS NULL OR c.id = p_cinema_id)
       AND (p_room_id   IS NULL OR r.id = p_room_id)
@@ -286,6 +327,7 @@ LANGUAGE sql STABLE AS $$
     LEFT JOIN booking b ON b.showtime_id = s.id AND b.status = 'confirmed' AND b.deleted_at IS NULL
     LEFT JOIN booking_detail bd ON bd.booking_id = b.id AND bd.status IN ('active', 'used') AND bd.deleted_at IS NULL
     WHERE s.deleted_at IS NULL AND s.status <> 'cancelled'
+      AND m.deleted_at IS NULL AND r.deleted_at IS NULL AND c.deleted_at IS NULL
       AND (p_from      IS NULL OR s.start_time >= p_from)
       AND (p_to        IS NULL OR s.start_time <  p_to)
       AND (p_cinema_id IS NULL OR c.id = p_cinema_id)

@@ -9,7 +9,7 @@
 -- Function 1: fn_showtime_revenue
 -- Doanh thu vé của một suất chiếu: CURSOR duyệt từng vé (booking_detail) của suất,
 -- LOOP + IF cộng giá vé theo trạng thái đơn:
---   * vé đã hủy                      -> bỏ qua
+--   * vé không ở trạng thái active/used (đã hủy, hoàn...) -> bỏ qua
 --   * đơn confirmed                  -> tính
 --   * đơn pending                    -> chỉ tính nếu p_include_pending = TRUE
 --   * đơn cancelled/expired/refunded -> bỏ qua
@@ -38,14 +38,15 @@ BEGIN
         FETCH cur_tickets INTO v_row;
         EXIT WHEN NOT FOUND;
 
-        IF v_row.ticket_status = 'cancelled' THEN
+        -- chỉ vé còn hiệu lực (active/used) mới tạo doanh thu
+        IF v_row.ticket_status IS NULL OR v_row.ticket_status::TEXT NOT IN ('active', 'used') THEN
             CONTINUE;
         END IF;
 
         IF v_row.booking_status = 'confirmed' THEN
-            v_total := v_total + v_row.price;
+            v_total := v_total + COALESCE(v_row.price, 0);
         ELSIF v_row.booking_status = 'pending' AND COALESCE(p_include_pending, FALSE) THEN
-            v_total := v_total + v_row.price;
+            v_total := v_total + COALESCE(v_row.price, 0);
         END IF;
     END LOOP;
     CLOSE cur_tickets;
@@ -57,7 +58,8 @@ $$;
 -- -----------------------------------------------------------------------------
 -- Function 2: fn_find_next_free_slot
 -- Gợi ý giờ chiếu trống sớm nhất trong một phòng vào một ngày (giờ Việt Nam),
--- trong khung 08:00 - 23:59, giữ khoảng đệm 15 phút giữa các suất.
+-- trong khung 08:00 - 23:59, giữ khoảng đệm 15 phút giữa các suất (kể cả với suất
+-- kết thúc ngay trước 08:00 hoặc bắt đầu ngay sau 23:59 - ví dụ 00:00 hôm sau).
 -- CURSOR duyệt các suất đã có của phòng theo thứ tự thời gian, LOOP + IF tìm khe
 -- đủ rộng đầu tiên. Trả NULL nếu không còn khe nào.
 -- -----------------------------------------------------------------------------
@@ -77,7 +79,7 @@ DECLARE
         SELECT start_time, end_time
         FROM showtime
         WHERE room_id = c_room AND deleted_at IS NULL AND status <> 'cancelled'
-          AND end_time > c_from AND start_time < c_to
+          AND end_time + c_buffer > c_from AND start_time < c_to + c_buffer
         ORDER BY start_time;
 BEGIN
     IF p_room_id IS NULL OR NOT EXISTS (SELECT 1 FROM room WHERE id = p_room_id AND deleted_at IS NULL) THEN
