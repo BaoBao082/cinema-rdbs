@@ -1,6 +1,6 @@
 -- =============================================================================
 -- BÀI TẬP LỚN 2 - HỆ CƠ SỞ DỮ LIỆU (HK261)
--- MODULE 5: BOOKING, COMBO & PAYMENT (THÀNH VIÊN 5)
+-- MODULE 5 (PHÂN HỆ 4): BOOKING, COMBO & PAYMENT (THÀNH VIÊN 5)
 -- FILE: 05_booking_module_functions.sql
 -- YÊU CẦU: Mục 2.4 - Viết 2 Functions thỏa mãn:
 --   - Chứa IF / LOOP để tính toán trên dữ liệu lưu trữ
@@ -14,6 +14,8 @@ SET client_encoding = 'UTF8';
 -- -----------------------------------------------------------------------------
 -- 2.4.1 HÀM 1: KIỂM TOÁN HIỆU QUẢ CHIẾT KHẤU & DOANH THU RÒNG MÃ KHUYẾN MÃI
 -- (fn_audit_promotion_discount_impact)
+-- Fix FEEDBACK.md: dùng IF NOT FOUND thay vì kiểm tra v_promo_code IS NULL
+-- (vì cột promotion.code được phép NULL theo thiết kế EERD)
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.fn_audit_promotion_discount_impact(
     p_promotion_id UUID,
@@ -40,6 +42,7 @@ DECLARE
           AND (b.ticket_total + b.combo_total) >= COALESCE(p_min_booking_amount, 0);
 
     v_rec RECORD;
+    v_found_promo_id UUID;
     v_promo_code VARCHAR(100);
     v_confirmed_cnt INT := 0;
     v_pending_cnt INT := 0;
@@ -55,11 +58,12 @@ BEGIN
         RAISE EXCEPTION 'Lỗi tham số: Ngưỡng giá trị đơn hàng tối thiểu không được âm (Giá trị: %)!', p_min_booking_amount;
     END IF;
 
-    SELECT code INTO v_promo_code
+    SELECT id, COALESCE(code, name)
+    INTO v_found_promo_id, v_promo_code
     FROM public.promotion
     WHERE id = p_promotion_id AND deleted_at IS NULL;
 
-    IF v_promo_code IS NULL THEN
+    IF NOT FOUND THEN
         RAISE EXCEPTION 'Không tìm thấy: Chương trình khuyến mãi ID "%" không tồn tại trong hệ thống!', p_promotion_id;
     END IF;
 
@@ -98,6 +102,8 @@ $$;
 -- -----------------------------------------------------------------------------
 -- 2.4.2 HÀM 2: ĐỐI SOÁT TÀI CHÍNH TỔNG TIỀN ĐẶT VÉ VÀ THANH TOÁN THEO NGÀY
 -- (fn_reconcile_daily_booking_payments)
+-- Fix FEEDBACK.md: đối soát chính xác số tiền đã hoàn với final_amount cho
+-- đơn 'refunded' thay vì chỉ kiểm tra > 0 (tránh bỏ sót hoàn tiền một phần)
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.fn_reconcile_daily_booking_payments(
     p_check_date DATE,
@@ -119,7 +125,7 @@ DECLARE
         SELECT b.id, b.booking_code, b.final_amount, b.status
         FROM public.booking b
         WHERE b.deleted_at IS NULL
-          AND DATE(b.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') = p_check_date;
+          AND DATE(COALESCE(b.booking_time, b.created_at) AT TIME ZONE 'Asia/Ho_Chi_Minh') = p_check_date;
 
     v_rec RECORD;
     v_paid_sum NUMERIC(14,2);
@@ -171,7 +177,9 @@ BEGIN
                 v_unbalanced_cnt := v_unbalanced_cnt + 1;
             END IF;
         ELSIF v_rec.status = 'refunded' THEN
-            IF v_paid_sum = 0 AND v_refunded_sum > 0 THEN
+            IF v_paid_sum = 0
+               AND v_refunded_sum > 0
+               AND ABS(v_rec.final_amount - v_refunded_sum) <= COALESCE(p_tolerance, 0.01) THEN
                 v_balanced_cnt := v_balanced_cnt + 1;
             ELSE
                 v_unbalanced_cnt := v_unbalanced_cnt + 1;
