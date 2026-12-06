@@ -1,4 +1,10 @@
-import { ConflictException, Injectable, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { ShowtimeEntity } from '../entities/showtime.entity';
@@ -20,10 +26,35 @@ export class ShowtimesService {
     private readonly showtimeRepository: Repository<ShowtimeEntity>,
   ) {}
 
-  /** Lỗi RAISE EXCEPTION trong DB được trả nguyên văn cho client (thông báo cụ thể). */
-  private fail(proc: string, error: any): never {
-    this.logger.error(`Lỗi ${proc}: ${error?.message}`);
-    throw new ConflictException(error?.message ?? `Lỗi khi gọi ${proc}`);
+  /**
+   * Lỗi RAISE EXCEPTION trong DB được trả nguyên văn cho client (thông báo cụ thể),
+   * kèm mã HTTP phù hợp:
+   *   400 - dữ liệu nhập sai (lỗi nhập liệu, sai kiểu dữ liệu, vi phạm CHECK / NOT NULL)
+   *   404 - không tìm thấy bản ghi (suất chiếu không tồn tại / đã bị xóa)
+   *   409 - xung đột nghiệp vụ (trùng lịch phòng, suất đã có vé, không được xóa...)
+   * @param missingRefAsBadRequest true khi thêm/sửa: id phim/phòng không tồn tại là lỗi nhập liệu (400), không phải 404.
+   */
+  private fail(proc: string, error: any, missingRefAsBadRequest = false): never {
+    const message: string = error?.message ?? `Lỗi khi gọi ${proc}`;
+    const code: string | undefined = error?.code ?? error?.driverError?.code;
+    this.logger.error(`Lỗi ${proc}: ${message}`);
+
+    // Mã lỗi chuẩn của PostgreSQL
+    if (code && ['22P02', '22007', '22003', '23502', '23514'].includes(code)) {
+      throw new BadRequestException(message);
+    }
+    if (code && ['23503', '23505'].includes(code)) {
+      throw new ConflictException(message);
+    }
+    // Lỗi do RAISE EXCEPTION (mã P0001): phân loại theo nội dung thông báo
+    if (/^Lỗi nhập liệu/i.test(message)) {
+      throw new BadRequestException(message);
+    }
+    if (/không tồn tại|đã bị xóa/i.test(message)) {
+      if (missingRefAsBadRequest) throw new BadRequestException(message);
+      throw new NotFoundException(message);
+    }
+    throw new ConflictException(message);
   }
 
   // ===========================================================================
@@ -49,7 +80,7 @@ export class ShowtimesService {
       const id = rows?.[0]?.p_new_id ?? rows?.p_new_id ?? null;
       return { message: 'Tạo suất chiếu thành công qua Stored Procedure', id };
     } catch (error) {
-      this.fail('sp_insert_showtime', error);
+      this.fail('sp_insert_showtime', error, true);
     }
   }
 
@@ -73,7 +104,7 @@ export class ShowtimesService {
       );
       return { message: `Cập nhật suất chiếu ${id} thành công qua Stored Procedure` };
     } catch (error) {
-      this.fail('sp_update_showtime', error);
+      this.fail('sp_update_showtime', error, true);
     }
   }
 
@@ -94,18 +125,20 @@ export class ShowtimesService {
     // Chỉ cho phép sắp xếp theo cột nằm trong danh sách trắng (tránh SQL injection)
     const sortBy = SHOWTIME_SORT_FIELDS.includes(q.sort_by as any) ? q.sort_by : 'start_time';
     const sortDir = q.sort_dir === 'DESC' ? 'DESC' : 'ASC';
+    // Ô tìm kiếm để trống ("" hoặc chỉ có khoảng trắng) -> NULL = không lọc theo điều kiện đó
+    const blank = (v?: string | null) => (v === undefined || v === null || v.trim() === '' ? null : v.trim());
     try {
       return await this.showtimeRepository.query(
         `SELECT * FROM sp_search_showtimes($1::text, $2::uuid, $3::uuid, $4::timestamptz,
                                            $5::timestamptz, $6::text, $7::numeric)
          ORDER BY ${sortBy} ${sortDir}`,
         [
-          q.keyword ?? null,
-          q.cinema_id ?? null,
-          q.room_id ?? null,
-          q.from ?? null,
-          q.to ?? null,
-          q.status ?? null,
+          blank(q.keyword),
+          blank(q.cinema_id),
+          blank(q.room_id),
+          blank(q.from),
+          blank(q.to),
+          blank(q.status),
           q.max_price ?? null,
         ],
       );

@@ -8,6 +8,8 @@
 -- DO ... EXCEPTION để in thông báo (RAISE NOTICE) mà không làm dừng script.
 -- Dữ liệu mẫu: 10 suất a0000000-...-000000000001..10 (file 02); suất 1,2,3 có vé:
 --   suất 1: 2 vé (booking confirmed), suất 2: 3 vé (confirmed), suất 3: 1 vé (pending).
+-- Mục 6 kiểm thử các lỗi đã sửa theo FEEDBACK.md; mỗi khối tự tạo dữ liệu (suất 2027,
+-- id a2000000-.../b2000000-.../d2000000-...) và tự dọn lại, in "ĐẠT"/"LỖI" cho từng kiểm tra.
 -- =============================================================================
 
 -- =============================================================================
@@ -242,3 +244,293 @@ SELECT fn_find_next_free_slot((SELECT room_id FROM showtime WHERE id = 'a0000000
 DO $$ BEGIN
     PERFORM fn_find_next_free_slot((SELECT room_id FROM showtime WHERE id = 'a0000000-0000-0000-0000-000000000001'), DATE '2026-12-01', 0);
 EXCEPTION WHEN OTHERS THEN RAISE NOTICE '5.4 (đúng như mong đợi): %', SQLERRM; END $$;
+
+-- =============================================================================
+-- 6. KIỂM THỬ CÁC LỖI ĐÃ SỬA (theo FEEDBACK.md)
+-- =============================================================================
+
+-- 6.1 Trigger 2.2.1: MỞ LẠI suất 'cancelled' phải kiểm tra lại trùng lịch phòng
+DO $$
+DECLARE
+    c_a CONSTANT UUID := 'a2000000-0000-0000-0000-000000000001';
+    c_b CONSTANT UUID := 'a2000000-0000-0000-0000-000000000002';
+    v_movie UUID; v_room UUID;
+BEGIN
+    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND is_active ORDER BY name LIMIT 1;
+    SELECT id INTO v_room  FROM room  WHERE deleted_at IS NULL ORDER BY cinema_id, name LIMIT 1;
+    -- A đã hủy (14:00-16:00); B (14:30-16:30) xếp được vì A đã hủy
+    INSERT INTO showtime (id, movie_id, room_id, start_time, end_time, language, status, base_price) VALUES
+        (c_a, v_movie, v_room, TIMESTAMPTZ '2027-02-10 14:00+07', TIMESTAMPTZ '2027-02-10 16:00+07', 'vi', 'cancelled', 90000),
+        (c_b, v_movie, v_room, TIMESTAMPTZ '2027-02-10 14:30+07', TIMESTAMPTZ '2027-02-10 16:30+07', 'vi', 'open', 90000);
+    BEGIN
+        UPDATE showtime SET status = 'open' WHERE id = c_a;
+        RAISE NOTICE '6.1 LỖI: mở lại được suất A dù đã trùng lịch với suất B';
+    EXCEPTION WHEN OTHERS THEN
+        RAISE NOTICE '6.1 ĐẠT (đúng như mong đợi): %', SQLERRM;
+    END;
+    DELETE FROM showtime WHERE id IN (c_a, c_b);
+END $$;
+
+-- 6.2 Trigger 2.2.1: XÓA MỀM trực tiếp (UPDATE deleted_at) cũng phải bị kiểm soát
+-- 6.2a Suất 2 đang có 3 vé -> không được xóa mềm
+DO $$ BEGIN
+    UPDATE showtime SET deleted_at = now() WHERE id = 'a0000000-0000-0000-0000-000000000002';
+    RAISE NOTICE '6.2a LỖI: xóa mềm được suất đang có vé';
+EXCEPTION WHEN OTHERS THEN RAISE NOTICE '6.2a ĐẠT (đúng như mong đợi): %', SQLERRM; END $$;
+-- 6.2b KHÔI PHỤC suất đã xóa mềm phải kiểm tra lại trùng lịch
+DO $$
+DECLARE
+    c_a CONSTANT UUID := 'a2000000-0000-0000-0000-000000000021';
+    c_b CONSTANT UUID := 'a2000000-0000-0000-0000-000000000022';
+    v_movie UUID; v_room UUID;
+BEGIN
+    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND is_active ORDER BY name LIMIT 1;
+    SELECT id INTO v_room  FROM room  WHERE deleted_at IS NULL ORDER BY cinema_id, name LIMIT 1;
+    INSERT INTO showtime (id, movie_id, room_id, start_time, end_time, language, status, base_price, deleted_at) VALUES
+        (c_a, v_movie, v_room, TIMESTAMPTZ '2027-02-12 14:00+07', TIMESTAMPTZ '2027-02-12 16:00+07', 'vi', 'open', 90000, now());
+    INSERT INTO showtime (id, movie_id, room_id, start_time, end_time, language, status, base_price) VALUES
+        (c_b, v_movie, v_room, TIMESTAMPTZ '2027-02-12 14:30+07', TIMESTAMPTZ '2027-02-12 16:30+07', 'vi', 'open', 90000);
+    BEGIN
+        UPDATE showtime SET deleted_at = NULL WHERE id = c_a;
+        RAISE NOTICE '6.2b LỖI: khôi phục được suất đã trùng lịch với suất khác';
+    EXCEPTION WHEN OTHERS THEN
+        RAISE NOTICE '6.2b ĐẠT (đúng như mong đợi): %', SQLERRM;
+    END;
+    DELETE FROM showtime WHERE id IN (c_a, c_b);
+END $$;
+
+-- 6.3 Trigger 2.2.2: DELETE FROM booking (cascade xóa vé) phải trả ghế lại cho suất
+DO $$
+DECLARE
+    c_st CONSTANT UUID := 'a2000000-0000-0000-0000-000000000003';
+    c_bk CONSTANT UUID := 'b2000000-0000-0000-0000-000000000003';
+    v_movie UUID; v_room UUID; v_user UUID; v_cap INT; v_av INT; v_seat RECORD; n INT := 0;
+BEGIN
+    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND is_active ORDER BY name LIMIT 1;
+    SELECT id INTO v_room  FROM room  WHERE deleted_at IS NULL ORDER BY cinema_id, name LIMIT 1;
+    SELECT id INTO v_user  FROM users WHERE deleted_at IS NULL ORDER BY code LIMIT 1;
+    v_cap := fn_room_capacity(v_room);
+    INSERT INTO showtime (id, movie_id, room_id, start_time, end_time, language, status, base_price)
+    VALUES (c_st, v_movie, v_room, TIMESTAMPTZ '2027-02-11 10:00+07', TIMESTAMPTZ '2027-02-11 12:00+07', 'vi', 'upcoming', 90000);
+    INSERT INTO booking (id, booking_code, user_id, showtime_id, ticket_total, final_amount, status)
+    VALUES (c_bk, 'BK-DEMO-63', v_user, c_st, 180000, 180000, 'pending');
+    FOR v_seat IN SELECT s.id, s."row" || s."col" AS label FROM seat s
+                  WHERE s.room_id = v_room AND s.deleted_at IS NULL ORDER BY s."row", s."col" LIMIT 2 LOOP
+        n := n + 1;
+        INSERT INTO booking_detail (id, booking_id, seat_id, seat_label, seat_type, price, status)
+        VALUES (('d2000000-0000-0000-0000-' || lpad((30 + n)::TEXT, 12, '0'))::UUID, c_bk, v_seat.id, v_seat.label, 'standard', 90000, 'active');
+    END LOOP;
+    SELECT available_seats INTO v_av FROM showtime WHERE id = c_st;
+    RAISE NOTICE '6.3a Sau khi đặt % vé: available_seats=% (kỳ vọng %) -> %', n, v_av, v_cap - n,
+                 CASE WHEN v_av = v_cap - n THEN 'ĐẠT' ELSE 'LỖI' END;
+    DELETE FROM booking WHERE id = c_bk;            -- CASCADE xóa luôn booking_detail
+    SELECT available_seats INTO v_av FROM showtime WHERE id = c_st;
+    RAISE NOTICE '6.3b Sau DELETE FROM booking: available_seats=% (kỳ vọng %) -> %', v_av, v_cap,
+                 CASE WHEN v_av = v_cap THEN 'ĐẠT' ELSE 'LỖI' END;
+    DELETE FROM showtime WHERE id = c_st;
+END $$;
+
+-- 6.4 / 6.5 Trigger 2.2.2: đổi booking.showtime_id và đổi booking_detail.booking_id
+DO $$
+DECLARE
+    c_s1 CONSTANT UUID := 'a2000000-0000-0000-0000-000000000041';
+    c_s2 CONSTANT UUID := 'a2000000-0000-0000-0000-000000000042';
+    c_b1 CONSTANT UUID := 'b2000000-0000-0000-0000-000000000041';
+    c_b2 CONSTANT UUID := 'b2000000-0000-0000-0000-000000000042';
+    v_movie UUID; v_room UUID; v_user UUID; v_cap INT; v_seat RECORD; a1 INT; a2 INT;
+BEGIN
+    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND is_active ORDER BY name LIMIT 1;
+    SELECT id INTO v_room  FROM room  WHERE deleted_at IS NULL ORDER BY cinema_id, name LIMIT 1;
+    SELECT id INTO v_user  FROM users WHERE deleted_at IS NULL ORDER BY code LIMIT 1;
+    v_cap := fn_room_capacity(v_room);
+    SELECT s.id, s."row" || s."col" AS label INTO v_seat FROM seat s
+    WHERE s.room_id = v_room AND s.deleted_at IS NULL ORDER BY s."row", s."col" LIMIT 1;
+    INSERT INTO showtime (id, movie_id, room_id, start_time, end_time, language, status, base_price) VALUES
+        (c_s1, v_movie, v_room, TIMESTAMPTZ '2027-02-13 10:00+07', TIMESTAMPTZ '2027-02-13 12:00+07', 'vi', 'upcoming', 90000),
+        (c_s2, v_movie, v_room, TIMESTAMPTZ '2027-02-14 10:00+07', TIMESTAMPTZ '2027-02-14 12:00+07', 'vi', 'upcoming', 90000);
+    INSERT INTO booking (id, booking_code, user_id, showtime_id, ticket_total, final_amount, status) VALUES
+        (c_b1, 'BK-DEMO-41', v_user, c_s1, 90000, 90000, 'pending'),
+        (c_b2, 'BK-DEMO-42', v_user, c_s1, 0, 0, 'pending');
+    INSERT INTO booking_detail (id, booking_id, seat_id, seat_label, seat_type, price, status)
+    VALUES ('d2000000-0000-0000-0000-000000000041', c_b1, v_seat.id, v_seat.label, 'standard', 90000, 'active');
+
+    SELECT (SELECT available_seats FROM showtime WHERE id = c_s1), (SELECT available_seats FROM showtime WHERE id = c_s2) INTO a1, a2;
+    RAISE NOTICE '6.4a Vé ở suất 1: suất1=% / suất2=% (kỳ vọng % / %) -> %', a1, a2, v_cap - 1, v_cap,
+                 CASE WHEN a1 = v_cap - 1 AND a2 = v_cap THEN 'ĐẠT' ELSE 'LỖI' END;
+
+    UPDATE booking SET showtime_id = c_s2 WHERE id = c_b1;       -- chuyển đơn sang suất 2
+    SELECT (SELECT available_seats FROM showtime WHERE id = c_s1), (SELECT available_seats FROM showtime WHERE id = c_s2) INTO a1, a2;
+    RAISE NOTICE '6.4b UPDATE booking.showtime_id: suất1=% / suất2=% (kỳ vọng % / %) -> %', a1, a2, v_cap, v_cap - 1,
+                 CASE WHEN a1 = v_cap AND a2 = v_cap - 1 THEN 'ĐẠT' ELSE 'LỖI' END;
+
+    UPDATE booking_detail SET booking_id = c_b2 WHERE id = 'd2000000-0000-0000-0000-000000000041';  -- chuyển vé sang đơn của suất 1
+    SELECT (SELECT available_seats FROM showtime WHERE id = c_s1), (SELECT available_seats FROM showtime WHERE id = c_s2) INTO a1, a2;
+    RAISE NOTICE '6.5 UPDATE booking_detail.booking_id: suất1=% / suất2=% (kỳ vọng % / %) -> %', a1, a2, v_cap - 1, v_cap,
+                 CASE WHEN a1 = v_cap - 1 AND a2 = v_cap THEN 'ĐẠT' ELSE 'LỖI' END;
+
+    DELETE FROM booking WHERE id IN (c_b1, c_b2);
+    DELETE FROM showtime WHERE id IN (c_s1, c_s2);
+END $$;
+
+-- 6.6 Trigger 2.2.2: chuyển ghế sang phòng khác (UPDATE seat.room_id) đổi sức chứa 2 phòng
+DO $$
+DECLARE
+    c_s1 CONSTANT UUID := 'a2000000-0000-0000-0000-000000000061';
+    c_s2 CONSTANT UUID := 'a2000000-0000-0000-0000-000000000062';
+    v_movie UUID; v_rooms UUID[]; v_seat UUID; v_c1 INT; v_c2 INT; a1 INT; a2 INT;
+BEGIN
+    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND is_active ORDER BY name LIMIT 1;
+    SELECT array_agg(id ORDER BY cinema_id, name) INTO v_rooms
+    FROM (SELECT id, cinema_id, name FROM room WHERE deleted_at IS NULL ORDER BY cinema_id, name LIMIT 2) t;
+    IF array_length(v_rooms, 1) < 2 THEN
+        RAISE NOTICE '6.6 Bỏ qua: cần ít nhất 2 phòng chiếu.'; RETURN;
+    END IF;
+    -- chọn ghế của phòng 1 mà phòng 2 chưa có cùng hàng/cột (tránh vi phạm ràng buộc duy nhất của seat)
+    SELECT s.id INTO v_seat FROM seat s
+    WHERE s.room_id = v_rooms[1] AND s.deleted_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM seat t WHERE t.room_id = v_rooms[2] AND t."row" = s."row" AND t."col" = s."col")
+    LIMIT 1;
+    IF v_seat IS NULL THEN
+        RAISE NOTICE '6.6 Bỏ qua: hai phòng có sơ đồ ghế giống hệt nhau nên không chuyển được ghế mà không trùng hàng/cột.'; RETURN;
+    END IF;
+    INSERT INTO showtime (id, movie_id, room_id, start_time, end_time, language, status, base_price) VALUES
+        (c_s1, v_movie, v_rooms[1], TIMESTAMPTZ '2027-02-16 10:00+07', TIMESTAMPTZ '2027-02-16 12:00+07', 'vi', 'upcoming', 90000),
+        (c_s2, v_movie, v_rooms[2], TIMESTAMPTZ '2027-02-16 10:00+07', TIMESTAMPTZ '2027-02-16 12:00+07', 'vi', 'upcoming', 90000);
+    v_c1 := fn_room_capacity(v_rooms[1]);
+    v_c2 := fn_room_capacity(v_rooms[2]);
+    UPDATE seat SET room_id = v_rooms[2] WHERE id = v_seat;
+    SELECT (SELECT available_seats FROM showtime WHERE id = c_s1), (SELECT available_seats FROM showtime WHERE id = c_s2) INTO a1, a2;
+    RAISE NOTICE '6.6 Chuyển 1 ghế phòng 1 -> phòng 2: suất1=% / suất2=% (kỳ vọng % / %) -> %', a1, a2, v_c1 - 1, v_c2 + 1,
+                 CASE WHEN a1 = v_c1 - 1 AND a2 = v_c2 + 1 THEN 'ĐẠT' ELSE 'LỖI' END;
+    UPDATE seat SET room_id = v_rooms[1] WHERE id = v_seat;      -- trả ghế về phòng cũ
+    DELETE FROM showtime WHERE id IN (c_s1, c_s2);
+END $$;
+
+-- 6.7 Procedure 2.1 + trigger 2.2.2: sửa giá khi suất đang 'full' KHÔNG làm mất 'full';
+--     khi có ghế trở lại suất về đúng trạng thái trước đó ('upcoming'), không biến thành 'open';
+--     không được đặt 'ended' cho suất chưa chiếu.
+DO $$
+DECLARE
+    c_st CONSTANT UUID := 'a2000000-0000-0000-0000-000000000007';
+    c_bk CONSTANT UUID := 'b2000000-0000-0000-0000-000000000007';
+    v_movie UUID; v_room UUID; v_user UUID; v_seat RECORD; v_other UUID[]; s RECORD;
+BEGIN
+    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND is_active AND duration <= 180 ORDER BY duration LIMIT 1;
+    SELECT id INTO v_room  FROM room  WHERE deleted_at IS NULL ORDER BY cinema_id, name LIMIT 1;
+    SELECT id INTO v_user  FROM users WHERE deleted_at IS NULL ORDER BY code LIMIT 1;
+    SELECT s2.id, s2."row" || s2."col" AS label INTO v_seat FROM seat s2
+    WHERE s2.room_id = v_room AND s2.deleted_at IS NULL ORDER BY s2."row", s2."col" LIMIT 1;
+    INSERT INTO showtime (id, movie_id, room_id, start_time, end_time, language, status, base_price)
+    VALUES (c_st, v_movie, v_room, TIMESTAMPTZ '2027-02-15 10:00+07', TIMESTAMPTZ '2027-02-15 13:00+07', 'vi', 'upcoming', 90000);
+    INSERT INTO booking (id, booking_code, user_id, showtime_id, ticket_total, final_amount, status)
+    VALUES (c_bk, 'BK-DEMO-67', v_user, c_st, 90000, 90000, 'pending');
+    INSERT INTO booking_detail (id, booking_id, seat_id, seat_label, seat_type, price, status)
+    VALUES ('d2000000-0000-0000-0000-000000000067', c_bk, v_seat.id, v_seat.label, 'standard', 90000, 'active');
+
+    -- hết ghế: tạm xóa mềm mọi ghế khác của phòng
+    SELECT array_agg(id) INTO v_other FROM seat WHERE room_id = v_room AND deleted_at IS NULL AND id <> v_seat.id;
+    UPDATE seat SET deleted_at = now() WHERE id = ANY(v_other);
+    SELECT status::TEXT AS st, status_before_full::TEXT AS bf, available_seats AS av, base_price AS price INTO s FROM showtime WHERE id = c_st;
+    RAISE NOTICE '6.7a Hết ghế: status=%, nhớ trạng thái cũ=%, available_seats=% -> %', s.st, s.bf, s.av,
+                 CASE WHEN s.st = 'full' AND s.bf = 'upcoming' AND s.av = 0 THEN 'ĐẠT' ELSE 'LỖI' END;
+
+    -- chỉ sửa giá vé, truyền trạng thái 'upcoming' như form sửa thường làm
+    SELECT * INTO s FROM showtime WHERE id = c_st;
+    CALL sp_update_showtime(s.id, s.movie_id, s.room_id, s.start_time, s.end_time, s.language,
+                            s.subtitle_type::TEXT, 120000, 'upcoming', TRUE);
+    SELECT status::TEXT AS st, base_price AS price INTO s FROM showtime WHERE id = c_st;
+    RAISE NOTICE '6.7b Sửa giá khi đang full: status=% (kỳ vọng full), base_price=% (kỳ vọng 120000) -> %', s.st, s.price,
+                 CASE WHEN s.st = 'full' AND s.price = 120000 THEN 'ĐẠT' ELSE 'LỖI' END;
+
+    -- ghế trống trở lại -> về đúng 'upcoming'
+    UPDATE seat SET deleted_at = NULL WHERE id = ANY(v_other);
+    SELECT status::TEXT AS st, status_before_full::TEXT AS bf INTO s FROM showtime WHERE id = c_st;
+    RAISE NOTICE '6.7c Có ghế trở lại: status=% (kỳ vọng upcoming) -> %', s.st,
+                 CASE WHEN s.st = 'upcoming' AND s.bf IS NULL THEN 'ĐẠT' ELSE 'LỖI' END;
+
+    -- không đặt 'ended' cho suất tương lai
+    SELECT * INTO s FROM showtime WHERE id = c_st;
+    BEGIN
+        CALL sp_update_showtime(s.id, s.movie_id, s.room_id, s.start_time, s.end_time, s.language,
+                                s.subtitle_type::TEXT, 120000, 'ended', TRUE);
+        RAISE NOTICE '6.7d LỖI: đặt được "ended" cho suất chưa chiếu';
+    EXCEPTION WHEN OTHERS THEN
+        RAISE NOTICE '6.7d ĐẠT (đúng như mong đợi): %', SQLERRM;
+    END;
+
+    DELETE FROM booking WHERE id = c_bk;
+    DELETE FROM showtime WHERE id = c_st;
+END $$;
+
+-- 6.8 Procedure 2.1: thêm suất khi KHÔNG truyền giờ kết thúc và phim dài hơn 6 tiếng
+--     -> phải báo lỗi thân thiện, không văng lỗi thô của CHECK constraint
+DO $$
+DECLARE v_movie UUID; v_room UUID; v_id UUID;
+BEGIN
+    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND is_active AND duration > 360 ORDER BY duration LIMIT 1;
+    SELECT id INTO v_room  FROM room  WHERE deleted_at IS NULL ORDER BY cinema_id, name LIMIT 1;
+    IF v_movie IS NULL THEN
+        RAISE NOTICE '6.8 Bỏ qua: chưa có phim nào dài hơn 360 phút trong dữ liệu.'; RETURN;
+    END IF;
+    CALL sp_insert_showtime(v_movie, v_room, TIMESTAMPTZ '2027-03-20 10:00+07', NULL, 'vi', NULL, 90000, 'upcoming', v_id);
+    RAISE NOTICE '6.8 LỖI: thêm được suất dài hơn 6 tiếng';
+EXCEPTION WHEN OTHERS THEN RAISE NOTICE '6.8 (đúng như mong đợi): %', SQLERRM; END $$;
+
+-- 6.9 Function 2.4: fn_find_next_free_slot giữ đệm 15 phút ở cả hai đầu ngày
+DO $$
+DECLARE
+    v_movie UUID; v_room UUID; v_slot TIMESTAMPTZ;
+BEGIN
+    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND is_active ORDER BY name LIMIT 1;
+    SELECT id INTO v_room  FROM room  WHERE deleted_at IS NULL ORDER BY cinema_id, name LIMIT 1;
+    -- Đầu ngày 01/03/2027: có suất 05:50-07:50 -> giờ trống sớm nhất phải là 08:05 (không phải 08:00)
+    INSERT INTO showtime (id, movie_id, room_id, start_time, end_time, language, status, base_price)
+    VALUES ('a2000000-0000-0000-0000-000000000091', v_movie, v_room, TIMESTAMPTZ '2027-03-01 05:50+07', TIMESTAMPTZ '2027-03-01 07:50+07', 'vi', 'open', 90000);
+    v_slot := fn_find_next_free_slot(v_room, DATE '2027-03-01', 60);
+    RAISE NOTICE '6.9a Đầu ngày: %  (kỳ vọng 08:05) -> %', to_char(v_slot AT TIME ZONE 'Asia/Ho_Chi_Minh', 'HH24:MI'),
+                 CASE WHEN v_slot = TIMESTAMPTZ '2027-03-01 08:05+07' THEN 'ĐẠT' ELSE 'LỖI' END;
+
+    -- Cuối ngày 02/03/2027: ba suất kín đến 22:35 và có suất 00:00 ngày 03/03.
+    -- Khe 22:50-23:50 vi phạm đệm 15 phút với suất 00:00 -> phải trả NULL
+    INSERT INTO showtime (id, movie_id, room_id, start_time, end_time, language, status, base_price) VALUES
+        ('a2000000-0000-0000-0000-000000000092', v_movie, v_room, TIMESTAMPTZ '2027-03-02 08:00+07', TIMESTAMPTZ '2027-03-02 13:00+07', 'vi', 'open', 90000),
+        ('a2000000-0000-0000-0000-000000000093', v_movie, v_room, TIMESTAMPTZ '2027-03-02 13:15+07', TIMESTAMPTZ '2027-03-02 18:15+07', 'vi', 'open', 90000),
+        ('a2000000-0000-0000-0000-000000000094', v_movie, v_room, TIMESTAMPTZ '2027-03-02 18:30+07', TIMESTAMPTZ '2027-03-02 22:35+07', 'vi', 'open', 90000),
+        ('a2000000-0000-0000-0000-000000000095', v_movie, v_room, TIMESTAMPTZ '2027-03-03 00:00+07', TIMESTAMPTZ '2027-03-03 02:00+07', 'vi', 'open', 90000);
+    v_slot := fn_find_next_free_slot(v_room, DATE '2027-03-02', 60);
+    RAISE NOTICE '6.9b Cuối ngày: %  (kỳ vọng NULL) -> %', COALESCE(to_char(v_slot AT TIME ZONE 'Asia/Ho_Chi_Minh', 'HH24:MI'), 'NULL'),
+                 CASE WHEN v_slot IS NULL THEN 'ĐẠT' ELSE 'LỖI' END;
+
+    DELETE FROM showtime WHERE id IN ('a2000000-0000-0000-0000-000000000091', 'a2000000-0000-0000-0000-000000000092',
+                                      'a2000000-0000-0000-0000-000000000093', 'a2000000-0000-0000-0000-000000000094',
+                                      'a2000000-0000-0000-0000-000000000095');
+END $$;
+
+-- 6.10 Function 2.4: fn_showtime_revenue chỉ cộng vé còn hiệu lực (active/used)
+DO $$
+DECLARE
+    c_st CONSTANT UUID := 'a2000000-0000-0000-0000-000000000101';
+    c_bk CONSTANT UUID := 'b2000000-0000-0000-0000-000000000101';
+    v_movie UUID; v_room UUID; v_user UUID; v_seat RECORD; n INT := 0; v_rev NUMERIC;
+BEGIN
+    SELECT id INTO v_movie FROM movie WHERE deleted_at IS NULL AND is_active ORDER BY name LIMIT 1;
+    SELECT id INTO v_room  FROM room  WHERE deleted_at IS NULL ORDER BY cinema_id, name LIMIT 1;
+    SELECT id INTO v_user  FROM users WHERE deleted_at IS NULL ORDER BY code LIMIT 1;
+    INSERT INTO showtime (id, movie_id, room_id, start_time, end_time, language, status, base_price)
+    VALUES (c_st, v_movie, v_room, TIMESTAMPTZ '2027-03-10 10:00+07', TIMESTAMPTZ '2027-03-10 12:00+07', 'vi', 'open', 100000);
+    INSERT INTO booking (id, booking_code, user_id, showtime_id, ticket_total, final_amount, status, confirmed_at)
+    VALUES (c_bk, 'BK-DEMO-101', v_user, c_st, 100000, 100000, 'confirmed', now());
+    FOR v_seat IN SELECT s.id, s."row" || s."col" AS label FROM seat s
+                  WHERE s.room_id = v_room AND s.deleted_at IS NULL ORDER BY s."row", s."col" LIMIT 2 LOOP
+        n := n + 1;
+        -- vé 1 còn hiệu lực (active), vé 2 đã hủy (cancelled): chỉ vé 1 được tính doanh thu
+        INSERT INTO booking_detail (id, booking_id, seat_id, seat_label, seat_type, price, status)
+        VALUES (('d2000000-0000-0000-0000-' || lpad((100 + n)::TEXT, 12, '0'))::UUID, c_bk, v_seat.id, v_seat.label, 'standard', 100000,
+                CASE WHEN n = 1 THEN 'active' ELSE 'cancelled' END);
+    END LOOP;
+    v_rev := fn_showtime_revenue(c_st);
+    RAISE NOTICE '6.10 Doanh thu suất (1 vé active + 1 vé cancelled): % (kỳ vọng 100000) -> %', v_rev,
+                 CASE WHEN v_rev = 100000 THEN 'ĐẠT' ELSE 'LỖI' END;
+    DELETE FROM booking WHERE id = c_bk;
+    DELETE FROM showtime WHERE id = c_st;
+END $$;
